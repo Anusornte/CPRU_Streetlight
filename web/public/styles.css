@@ -340,3 +340,6 @@ table.set.periods thead th { font-size: 12px; }
 .num-in input { width: 78px; }
 table.set select { max-width: 160px; }
 @media (max-width: 860px) { .set-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* CPRU: Adjust light dialog (a segment is a row of buttons, also after a notice) */
+.dialog-body .segment { display: inline-flex; justify-self: start; gap: 0; }

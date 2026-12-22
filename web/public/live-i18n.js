@@ -1,7 +1,7 @@
 // Wording that only the live version needs. The rest is in i18n.js, from the draft.
 Object.assign(window.STRINGS, {
-  liveOk: ['Live data saved by Node-RED. Last report: {a}. Draft: no light control yet.', 'ข้อมูลจริงที่ Node-RED บันทึก รายงานล่าสุด: {a} ฉบับร่าง: ยังไม่มีการควบคุมไฟ'],
-  liveNone: ['No lamp has reported yet. Draft: no light control yet.', 'ยังไม่มีโคมส่งข้อมูล ฉบับร่าง: ยังไม่มีการควบคุมไฟ'],
+  liveOk: ['Live data saved by Node-RED. Last report: {a}.', 'ข้อมูลจริงที่ Node-RED บันทึก รายงานล่าสุด: {a}'],
+  liveNone: ['No lamp has reported yet.', 'ยังไม่มีโคมส่งข้อมูล'],
   liveNoMqtt: ['Not connected to MQTT. New reports are not arriving.', 'ไม่ได้เชื่อมต่อ MQTT ข้อมูลใหม่จะไม่เข้ามา'],
   liveNoServer: ['The server or database does not answer. Values shown may be old.', 'เซิร์ฟเวอร์หรือฐานข้อมูลไม่ตอบสนอง ค่าที่แสดงอาจเก่า'],
   loading: ['Loading…', 'กำลังโหลด…'],
@@ -95,5 +95,14 @@ Object.assign(window.STRINGS, {
   set_eco_mode: ['Power saving', 'โหมดประหยัดพลังงาน'], set_saving_V: ['Power saving from', 'เริ่มประหยัดที่'], set_super_saving_V: ['Super saving from', 'ประหยัดพิเศษที่'],
   set_dusk_V: ['Light-on solar voltage', 'แรงดันแผงที่เริ่มเปิดไฟ'], set_led_mA: ['LED current', 'กระแส LED'],
   ch_normal: ['Normal', 'ปกติ'], ch_motion: ['Motion sensor', 'เซนเซอร์ตรวจจับคน'], ch_on: ['On', 'เปิด'], ch_off: ['Off', 'ปิด'],
+  // Repairs, device control and analytics as in the draft (CPRU)
+  repRule: ['A light that reported before counts as faulty after 24 hours without a report. Orders are checked every 5 minutes; one nobody has taken on closes by itself when all its lights report again.',
+    'โคมที่เคยส่งข้อมูลจะนับว่าเสียเมื่อไม่ส่งข้อมูลเกิน 24 ชั่วโมง ระบบตรวจใบงานทุก 5 นาที ใบงานที่ยังไม่มีผู้รับจะปิดเองเมื่อโคมทุกดวงกลับมาส่งข้อมูล'],
+  closedOn: ['Completed {d}', 'เสร็จเมื่อ {d}'], fFixed: ['Reporting again since {d}', 'กลับมาส่งข้อมูลตั้งแต่ {d}'], bySystem: ['Automatic', 'ระบบอัตโนมัติ'],
+  stillFaulty: ['Some lights of this order still do not report. It can be completed when they do.', 'ยังมีโคมในใบงานนี้ที่ไม่ส่งข้อมูล ปิดงานได้เมื่อโคมกลับมาส่งข้อมูล'],
+  orderMoved: ['Someone else has already moved this order on. Look again.', 'มีผู้อื่นดำเนินการใบงานนี้ไปแล้ว ตรวจสอบอีกครั้ง'],
+  offWarnLive: ['This light is not reporting now, so it may not answer.', 'โคมนี้ไม่ได้ส่งข้อมูลในขณะนี้ อาจไม่ตอบคำสั่ง'],
+  batDistV: ['Devices by battery voltage', 'จำนวนอุปกรณ์ตามแรงดันแบตเตอรี่'],
+  batDistVSub: ['These lights report volts, not a percentage. From each light\'s last report.', 'โคมเหล่านี้ส่งค่าแรงดัน ไม่ใช่เปอร์เซ็นต์ จากข้อมูลล่าสุดของแต่ละโคม'],
   'ch_lead-acid': ['Lead-acid', 'ตะกั่วกรด'], ch_lithium: ['Lithium', 'ลิเทียม'],
 });

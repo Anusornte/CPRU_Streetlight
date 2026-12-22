@@ -114,6 +114,98 @@ async function newSettings(deviceId, values) {
   return { registers: regs, changes };
 }
 
+// ─── Repair orders: the Tiered Response System of the draft (repairs.js) ─────
+// A light that reported before and has been silent for 24 hours is faulty (faults table). The faulty lights
+// of one area share one open repair order; a light without an area gets its own. Its level:
+//   1-2 lights -> level 1, within 30 working days;  3-5 lights, or 3 in a line -> level 2, 15 days;
+//   more than 5 -> level 3, 5 days.
+// The database never lowers a level and only brings a due date forward. An order nobody has taken on yet
+// closes by itself when all its lights report again; after that, people move it on from the Repairs page.
+const DAY = 864e5, LINE_GAP_M = 40, LINE_LENGTH = 3;   // draft assumption: faulty lights this close together form a line
+const STATUSES = ['order', 'checkin', 'repair', 'accept', 'done'];
+const levelByCount = n => (n > 5 ? 3 : n >= 3 ? 2 : 1);
+// Skips Saturdays and Sundays (the container runs in Asia/Bangkok). Thai public holidays are not included.
+function addWorkingDays(ts, days) {
+  if (!Number.isFinite(ts)) throw new Error('addWorkingDays: not a time');
+  const d = new Date(ts);
+  while (days > 0) { d.setDate(d.getDate() + 1); if (d.getDay() % 6) days--; }
+  return +d;
+}
+const deadline = (level, ts) => (level === 1 ? addWorkingDays(ts, 30) : ts + (level === 2 ? 15 : 5) * DAY);
+function metres(a, b) {
+  const k = Math.PI / 180, x = (b.lng - a.lng) * k * Math.cos(((a.lat + b.lat) / 2) * k), y = (b.lat - a.lat) * k;
+  return Math.hypot(x, y) * 6371000;
+}
+// Device id -> time its line reached LINE_LENGTH faulty lights. Lines may cross area boundaries.
+function lineTimes(faulty) {
+  const left = new Set(faulty.filter(d => d.lat !== null)), out = new Map();
+  while (left.size) {
+    const [first] = left, group = [first]; left.delete(first);
+    for (const a of group) for (const b of left) if (metres(a, b) <= LINE_GAP_M) { group.push(b); left.delete(b); }
+    if (group.length >= LINE_LENGTH) {
+      const at = group.map(d => d.at).sort((a, b) => a - b)[LINE_LENGTH - 1];
+      group.forEach(d => out.set(d.id, at));
+    }
+  }
+  return out;
+}
+// Replays the faults in time order: the level a group has reached, and its due date.
+function assess(lights, lines) {
+  const lineAt = Math.min(...lights.map(d => lines.get(d.id) ?? Infinity));
+  const times = [...new Set([...lights.map(d => d.at), ...(lineAt < Infinity ? [lineAt] : [])])].sort((a, b) => a - b);
+  let level = 0, due = Infinity;
+  for (const at of times) {
+    const n = lights.filter(d => d.at <= at).length;
+    if (!n) continue;
+    const next = Math.max(levelByCount(n), at >= lineAt ? 2 : 1);
+    if (next > level) { level = next; due = Math.min(due, deadline(level, at)); }
+  }
+  return { level, due };
+}
+async function syncRepairs() {
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN');
+    if (!(await c.query('SELECT pg_try_advisory_xact_lock(7301) AS ok')).rows[0].ok) return c.query('ROLLBACK');   // another run is busy
+    await c.query(`UPDATE faults f SET cleared_at = now() FROM devices d WHERE d.id = f.device_id AND f.cleared_at IS NULL
+      AND f.reason = 'offline' AND (d.removed_at IS NOT NULL OR d.last_report_at > now() - interval '24 hours')`);
+    await c.query(`INSERT INTO faults (device_id, reason, detected_at)
+      SELECT id, 'offline', last_report_at + interval '24 hours' FROM devices WHERE removed_at IS NULL AND last_report_at <= now() - interval '24 hours'
+      ON CONFLICT (device_id, reason) WHERE cleared_at IS NULL DO NOTHING`);
+    const { rows } = await c.query(`SELECT f.id AS fault, extract(epoch FROM f.detected_at)::float8 * 1000 AS at, d.id, d.name, d.area_id, d.latitude AS lat, d.longitude AS lng
+      FROM faults f JOIN devices d ON d.id = f.device_id WHERE f.cleared_at IS NULL`);
+    const lines = lineTimes(rows), groups = new Map();
+    for (const r of rows) { const k = r.area_id ? 'a' + r.area_id : 'd' + r.id; groups.set(k, [...(groups.get(k) || []), r]); }
+    for (const lights of groups.values()) {
+      const area = lights[0].area_id, device = area ? null : lights[0].id;
+      const { level, due } = assess(lights, lines);
+      let o = (await c.query(`SELECT id, level FROM repair_orders WHERE status <> 'done' AND ${area ? 'area_id' : 'device_id'} = $1`, [area || device])).rows[0];
+      if (!o) {
+        o = (await c.query('INSERT INTO repair_orders (area_id, device_id, level, due_at) VALUES ($1, $2, $3, $4) RETURNING id, level', [area, device, level, new Date(due)])).rows[0];
+        log(`repair order RO-${o.id}: level ${level}, ${lights.length} faulty (${lights.map(r => r.name).join(', ')})`);
+      } else if (level > o.level) {
+        await c.query('UPDATE repair_orders SET level = $2, due_at = $3, updated_by = NULL WHERE id = $1', [o.id, level, new Date(due)]);
+        log(`repair order RO-${o.id}: raised to level ${level}, ${lights.length} faulty`);
+      }
+      await c.query('UPDATE faults SET repair_order_id = $1 WHERE id = ANY($2) AND repair_order_id IS DISTINCT FROM $1', [o.id, lights.map(r => r.fault)]);
+    }
+    const closed = await c.query(`UPDATE repair_orders o SET status = 'done', updated_by = NULL WHERE status = 'order'
+      AND NOT EXISTS (SELECT FROM faults f WHERE f.repair_order_id = o.id AND f.cleared_at IS NULL) RETURNING id`);
+    for (const r of closed.rows) log(`repair order RO-${r.id}: every light reports again, closed`);
+    await c.query('COMMIT');
+  } catch (e) {
+    await c.query('ROLLBACK').catch(() => {});
+    log('repairs:', e.message);
+  } finally { c.release(); }
+}
+const REPAIRS = `SELECT o.id, o.level, o.status, o.due_at, o.opened_at, o.closed_at, coalesce(a.name, d.name) AS area,
+    coalesce((SELECT json_agg(json_build_object('id', x.id, 'name', x.name, 'reason', f.reason, 'since', f.detected_at, 'cleared', f.cleared_at) ORDER BY f.cleared_at DESC NULLS FIRST, x.name)
+      FROM faults f JOIN devices x ON x.id = f.device_id WHERE f.repair_order_id = o.id), '[]') AS lights,
+    coalesce((SELECT json_agg(json_build_object('at', e.at, 'level', e.level, 'status', e.status, 'user', u.name) ORDER BY e.at)
+      FROM repair_order_events e LEFT JOIN users u ON u.id = e.user_id WHERE e.repair_order_id = o.id), '[]') AS events
+  FROM repair_orders o LEFT JOIN areas a ON a.id = o.area_id LEFT JOIN devices d ON d.id = o.device_id
+  WHERE o.status <> 'done' OR o.closed_at > now() - interval '180 days' ORDER BY o.id`;
+
 // ─── Accounts ────────────────────────────────────────────────────────────────
 // Passwords: scrypt with a random salt, stored as $scrypt$N=16384,r=8,p=1$<salt>$<hash> (base64).
 const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -180,7 +272,7 @@ const activeAdmins = async (exceptId = 0) => +(await db.query("SELECT count(*) F
 
 // Who may use a route. Not listed: any signed-in user.
 const PUBLIC = new Set(['GET /api/session', 'POST /api/login', 'POST /api/logout', 'POST /api/setup']);
-const OPERATOR = new Set(['POST /api/commands']);   // admin too
+const OPERATOR = new Set(['POST /api/commands', 'POST /api/repairs/next']);   // admin too
 const ADMIN = new Set(['POST /api/devices', 'PUT /api/devices', 'DELETE /api/devices', 'GET /api/users', 'POST /api/users', 'PUT /api/users', 'POST /api/users/password']);
 
 const api = {
@@ -311,6 +403,24 @@ const api = {
     return { read_at: row?.read_at || null, fields: SETTINGS.map(f => ({ ...f, value: row ? fromRegister(f, row.registers[f.reg - 200]) : null })) };
   },
 
+  // ── repair orders ──
+  'GET /api/repairs': async () => (await db.query(REPAIRS)).rows,
+  // Moves an order one step on: order -> checkin -> repair -> accept -> done. "from" is the step the person saw,
+  // so two people pressing at once do not skip a step.
+  'POST /api/repairs/next': async (q, b, ctx) => {
+    if (!Number.isInteger(b.id)) throw new BadRequest('id');
+    const o = (await db.query('SELECT id, status FROM repair_orders WHERE id = $1', [b.id])).rows[0];
+    if (!o) return null;
+    const next = STATUSES[STATUSES.indexOf(o.status) + 1];
+    if (o.status !== b.from || !next) return { status: 409, error: 'used', message: 'orderMoved' };
+    if (next === 'done' && (await db.query('SELECT 1 FROM faults WHERE repair_order_id = $1 AND cleared_at IS NULL', [o.id])).rowCount)
+      return { status: 409, error: 'used', message: 'stillFaulty' };
+    const { rowCount } = await db.query('UPDATE repair_orders SET status = $2, updated_by = $3 WHERE id = $1 AND status = $4', [o.id, next, ctx.user.id, o.status]);
+    if (!rowCount) return { status: 409, error: 'used', message: 'orderMoved' };
+    log(`${ctx.user.email}: repair order RO-${o.id} ${next}`);
+    return { moved: next };
+  },
+
   // ── lights ──
   'GET /api/devices': async () => ({ devices: (await db.query('SELECT * FROM device_status ORDER BY name')).rows }),
   'GET /api/areas': async () => (await db.query('SELECT name FROM areas ORDER BY name')).rows.map(r => r.name),
@@ -406,4 +516,6 @@ const server = http.createServer(async (req, res) => {
   const dir = path.join(__dirname, 'public');
   for (const f of await fs.readdir(dir)) FILES.set('/' + f, path.join(dir, f));
   server.listen(+PORT, LISTEN, () => log(`Open http://localhost:${PORT}`));
+  syncRepairs();
+  setInterval(syncRepairs, 5 * 60e3).unref();
 })();

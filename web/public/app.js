@@ -1,9 +1,9 @@
-// CPRU website, based on the SolarStreetLink draft. Every value comes from PostgreSQL through server.js;
+// SolarStreetLink website for CPRU, the same as the SolarStreetLink draft. Every value comes from PostgreSQL through server.js;
 // lamps can be added, edited and removed. Lamp reports are saved by Node-RED.
 (() => {
   const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const store = { get: (k, d) => { try { return localStorage.getItem('solar.' + k) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem('solar.' + k, v); } catch {} } };
-  const state = { lang: store.get('lang', 'en'), theme: store.get('theme', 'auto'), q: '', area: '', status: '', page: 1, period: 'week' };
+  const state = { lang: store.get('lang', 'en'), theme: store.get('theme', 'auto'), q: '', area: '', status: '', page: 1, period: 'week', level: 0, done: false };
   const PAGE = 10, TZ = 'Asia/Bangkok';
   const t = (k, v = {}) => { const s = STRINGS[k]?.[state.lang === 'th' ? 1 : 0] ?? k;   // a missing text shows its key, never breaks the page
     return typeof s === 'string' ? s.replace(/\{(\w+)\}/g, (_, n) => v[n]) : s; };
@@ -25,6 +25,7 @@
     dashboard: '<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',
     devices: '<path d="M9 18h6M10 21h4M8.5 14.5A6 6 0 1 1 15.5 14.5c-.8.7-.9 1.5-.9 1.5H9.4s-.1-.8-.9-1.5z"/>',
     analytics: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+    repairs: '<path d="M14.500 6.500a4.500 4.500 0 0 1 5.800-4l-2.800 2.800.4 2.200 2.200.4L22 6a4.500 4.500 0 0 1-6 5.200L7.500 20a2.100 2.100 0 0 1-3-3L13 8.500a4.500 4.500 0 0 1 1.500-2z"/>',
     settings: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/>',
     details: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a5.5 5.5 0 0 1 3.5 6"/>',
@@ -40,11 +41,11 @@
   const icon = n => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${PATHS[n]}</svg>`;
 
   // ---------- Data ----------
-  let devices = null, serverOk = true, lastJson = '', user = null, firstRun = false;
+  let devices = null, orders = [], serverOk = true, lastJson = '', user = null, firstRun = false;
   const isAdmin = () => user?.role === 'admin';
   const canControl = () => ['admin', 'operator'].includes(user?.role);   // viewer: monitor only
   // Signed out (session ended, switched off by an admin): back to the sign-in page.
-  const signedOut = () => { user = null; devices = null; lastJson = ''; if (dlg.open) dlg.close(); render(); };
+  const signedOut = () => { user = null; devices = null; orders = []; lastJson = ''; if (dlg.open) dlg.close(); render(); };
   const getJson = async url => {
     const r = await fetch(url);
     if (r.status === 401) { signedOut(); throw new Error('signIn'); }
@@ -64,15 +65,17 @@
     state: !d.last_report_at ? 'wait' : d.is_online ? 'on' : 'off',
     warnings: names => names.filter((_, i) => (d.warning_flags >> i) & 1),
   });
+  // Repair orders come from server.js, which opens and raises them from the faults (see syncRepairs there).
+  const toOrder = o => ({ ...o, code: 'RO-' + String(o.id).padStart(3, '0'), due: +new Date(o.due_at), open: o.lights.filter(l => !l.cleared) });
   async function load() {
     if (!user) return false;
     const before = serverOk;
     try {
-      const data = await getJson('/api/devices');
+      const [data, rep] = await Promise.all([getJson('/api/devices'), getJson('/api/repairs')]);
       serverOk = true;
       // last_checked_at changes with every message, also when nothing else did
-      const json = JSON.stringify(data.devices, (k, v) => (k === 'last_checked_at' ? undefined : v));
-      if (json !== lastJson) { lastJson = json; devices = data.devices.map(toDevice); return true; }
+      const json = JSON.stringify([data.devices, rep], (k, v) => (k === 'last_checked_at' ? undefined : v));
+      if (json !== lastJson) { lastJson = json; devices = data.devices.map(toDevice); orders = rep.map(toOrder); return true; }
     } catch (e) { if (e.message === 'signIn') return false; serverOk = false; }
     return before !== serverOk;
   }
@@ -88,9 +91,9 @@
   // ---------- Dialogs ----------
   const dlg = $('#dialog');
   let stale = false;
-  function openDialog(title, body, actions = '') {
-    dlg.className = 'wide';
-    dlg.innerHTML = `<header><h2 id="dialog-title">${esc(title)}</h2><button class="icon-btn" data-close aria-label="${t('close')}">${icon('cross')}</button></header><div class="dialog-body">${body}</div><footer>${actions}<button class="btn primary" data-close>${t('close')}</button></footer>`;
+  function openDialog(title, body, actions = '', wide = true) {
+    dlg.className = wide ? 'wide' : '';
+    dlg.innerHTML = `<header><h2 id="dialog-title">${esc(title)}</h2><button class="icon-btn" data-close aria-label="${t('close')}">${icon('cross')}</button></header><div class="dialog-body">${body}</div><footer>${actions}<button class="btn${actions.includes('primary') ? '' : ' primary'}" data-close>${t('close')}</button></footer>`;
     $$('[data-close]', dlg).forEach(b => (b.onclick = () => dlg.close()));
     if (!dlg.open) dlg.showModal();
   }
@@ -100,6 +103,7 @@
   // The serial number is the lamp's identity. Pages show its last 8 characters; search and the form use all 32.
   const sn = d => (d.serial || '').slice(-8);
 
+  // Device details, laid out as in the draft. Light control and lamp settings have their own dialogs (row buttons).
   function details(d) {
     const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
     const card = (h, c) => `<section class="mini"><h3>${h}</h3><dl>${c}</dl></section>`;
@@ -107,42 +111,55 @@
     const has = d.battery_voltage !== null, warn = d.warnings(t('warnNames'));
     openDialog(d.name, `<div class="mini-grid">
       ${card(t('info'), row(t('status'), badge(d)) + row(t('area'), esc(areaName(d.zone))) + row(t('sn'), d.serial ? `<span class="mono" title="${esc(d.serial)}">${esc(sn(d))}</span>` : t('missing')) + row('IMEI', d.imei ? esc(d.imei) : t('missing'))
-        + row(t('updated'), d.updated ? `<span title="${date(d.updated)}">${ago(d.updated)}</span>` : t('noData')) + row(t('signal'), d.state === 'on' ? num(d.signal_strength) : '–'))}
-      ${has ? card(t('battery'), (d.battery_percent === null ? '' : row(t('level'), d.battery_percent + '%')) + trio('battery')) + card(t('solar'), trio('solar')) + card(t('light'), trio('led'))
-        + card(t('controller'), row(t('state'), t('states')[d.controller_status] ?? '–') + row(t('warningsH'), warn.length ? warn.map(esc).join('<br>') : t('noWarnings')) + row(t('tempInner'), unit(d.inner_temperature, 0, '°C')) + row(t('tempOuter'), unit(d.outer_temperature, 0, '°C')))
-        + card(t('energyToday'), row(t('chargeToday'), unit(d.charge_capacity, 0, 'Wh')) + row(t('dischargeToday'), unit(d.discharge_capacity, 0, 'Wh'))) : ''}
+        + row(t('updated'), d.updated ? `<span title="${date(d.updated)}">${ago(d.updated)}</span>` : t('noData')) + row(t('signal'), d.state === 'on' ? num(d.signal_strength) : '–')
+        + (has ? row(t('warningsH'), warn.length ? warn.map(esc).join('<br>') : t('noWarnings')) : ''))}
+      ${has ? card(t('battery'), (d.battery_percent === null ? '' : row(t('level'), d.battery_percent + '%')) + trio('battery')) + card(t('solar'), trio('solar'))
+        + card(t('light'), row(t('state'), t('states')[d.controller_status] ?? '–') + trio('led'))
+        + card(t('temp'), row(t('outer'), unit(d.outer_temperature, 0, '°C')) + row(t('inner'), unit(d.inner_temperature, 0, '°C')))
+        + card(t('runtime'), row(t('chargeToday'), unit(d.charge_capacity, 0, 'Wh')) + row(t('dischargeToday'), unit(d.discharge_capacity, 0, 'Wh')) + row(t('runDays'), num(d.run_day))) : ''}
       ${card(t('location'), d.latitude === null ? row(t('lat') + ' / ' + t('lng'), t('missing')) : row(t('lat'), d.latitude) + row(t('lng'), d.longitude) + `<div><a target="_blank" rel="noopener" href="${esc(d.map_url)}">${t('openMap')}</a></div>`)}
       ${d.note || d.edited_at ? card(t('noteH'), (d.note ? `<p class="note">${esc(d.note)}</p>` : '') + (d.edited_at ? row(t('editedAt'), date(d.edited_at, { dateStyle: 'medium', timeStyle: 'short' })) : '')) : ''}
       ${d.imei ? `<section class="mini"><h3>${t('alarmsH')}</h3><div id="alarms"><p class="empty">${t('loading')}</p></div></section>` : ''}
-      ${d.imei && canControl() ? `<section class="mini control"><h3>${t('controlH')}</h3>
-        <label class="field"><span>${t('brightness')} <b id="lv">100%</b></span><input type="range" id="level" min="10" max="100" step="10" value="100"></label>
-        <label class="check"><input type="checkbox" id="hold"> ${t('holdBox')}</label><small class="muted">${t('holdHelp')}</small>
-        <div class="btn-row"><button class="btn primary" data-cmd="on">${t('cmdOn')}</button><button class="btn" data-cmd="off">${t('cmdOff')}</button><button class="btn" data-cmd="auto">${t('cmdAuto')}</button><button class="btn" data-cmd="refresh">${t('cmdRefresh')}</button></div>
-        <p class="error" id="cmd-err"></p></section>` : ''}
-      ${d.imei ? `<section class="mini"><h3>${t('cmdHistory')}</h3><div id="cmds"><p class="empty">${t('loading')}</p></div></section>` : ''}
-      </div>`, (d.imei ? `<button class="btn" id="settings-btn">${t('lampSettings')}</button>` : '') + (isAdmin() ? `<button class="btn danger" id="del">${t('delLamp')}</button><button class="btn" id="edit">${t('editLamp')}</button>` : '') + (has ? `<button class="btn" id="graphs">${t('graphs')}</button>` : ''));
+      </div>`, (isAdmin() ? `<button class="btn" id="edit">${t('editLamp')}</button>` : '') + (has ? `<button class="btn" id="graphs">${t('graphs')}</button>` : ''));
     if (has) $('#graphs').onclick = () => graphs(d);
-    if (isAdmin()) { $('#edit').onclick = () => lampDialog(d); $('#del').onclick = () => removeDialog(d); }
-    if (d.imei) {
-      $('#settings-btn').onclick = () => settingsDialog(d);
-      watchCommands(d, $('#cmds'));
-      if (canControl()) {
-        $('#level').oninput = e => ($('#lv').textContent = e.target.value + '%');
-        $$('[data-cmd]').forEach(b => (b.onclick = async () => {
-          $('#cmd-err').textContent = '';
-          const body = { device_id: d.id, action: b.dataset.cmd, hold: $('#hold').checked };
-          if (body.action === 'on') body.brightness = +$('#level').value;
-          const r = await sendJson('POST', '/api/commands', body).catch(() => ({ ok: false }));
-          if (!r.ok) return ($('#cmd-err').textContent = errorText(r));
-          toast(t('cmdQueued')); watchCommands(d, $('#cmds'));
-        }));
-      }
-    }
+    if (isAdmin()) $('#edit').onclick = () => lampDialog(d);
     if (d.imei) getJson('/api/alarms?imei=' + d.imei).then(list => {
       const box = $('#alarms');
       if (!box) return;
       box.innerHTML = list.length ? `<ul class="alarms">${list.map(a => `<li><span class="badge ${a.event === 'offline' || a.event === 'warning' ? 'off' : 'on'}">${esc(t('ev_' + a.event))}</span> ${a.event === 'warning' || a.event === 'cleared' ? esc(a.detail || '') : ''}<small>${date(a.at, { dateStyle: 'medium', timeStyle: 'short' })}</small></li>`).join('')}</ul>` : `<p class="empty">${t('noAlarms')}</p>`;
     }).catch(() => { const box = $('#alarms'); if (box) box.innerHTML = `<p class="notice">${t('liveNoServer')}</p>`; });
+  }
+
+  // Adjust light, as in the draft: on, off, dim or back to the lamp's own schedule. Node-RED sends it over MQTT.
+  function controlDialog(d) {
+    let style = 'on';
+    openDialog(`${t('adjust')}: ${d.name}`, `${d.state === 'on' ? '' : `<p class="notice">${t('offWarnLive')}</p>`}
+      <div class="segment" role="group" aria-label="${t('light')}">${[['on', 'turnOn'], ['off', 'turnOff'], ['dim', 'dim'], ['auto', 'cmdAuto']].map(([s, k]) => `<button data-style="${s}">${t(k)}</button>`).join('')}</div>
+      <label class="field" id="power-field"><span>${t('brightness')}: <output id="pv"></output></span><input type="range" id="power" min="10" max="90" step="10" value="50"></label>
+      <label class="check"><input type="checkbox" id="hold"> ${t('holdBox')}</label><small class="muted">${t('holdHelp')}</small>
+      <p class="error" id="cmd-err"></p>
+      <section class="mini"><h3>${t('cmdHistory')}</h3><div id="cmds"><p class="empty">${t('loading')}</p></div></section>`,
+      `<button class="btn primary" id="ok" ${canControl() ? '' : 'disabled'}>${t('send')}</button>`, false);
+    const sync = () => {
+      $$('[data-style]', dlg).forEach(b => b.setAttribute('aria-pressed', b.dataset.style === style));
+      $('#power').disabled = style !== 'dim'; $('#hold').disabled = style === 'auto';
+      $('#pv').textContent = style === 'auto' ? '–' : (style === 'on' ? 100 : style === 'off' ? 0 : $('#power').value) + '%';
+    };
+    $$('[data-style]', dlg).forEach(b => (b.onclick = () => { style = b.dataset.style; sync(); }));
+    $('#power').oninput = sync;
+    sync();
+    watchCommands(d, $('#cmds'));
+    $('#ok').onclick = async () => {
+      $('#cmd-err').textContent = '';
+      const body = { device_id: d.id, action: style === 'dim' ? 'on' : style };
+      if (style !== 'auto') body.hold = $('#hold').checked;
+      if (body.action === 'on') body.brightness = style === 'dim' ? +$('#power').value : 100;
+      $('#ok').disabled = true;
+      const r = await sendJson('POST', '/api/commands', body).catch(() => ({ ok: false }));
+      if ($('#ok')) $('#ok').disabled = false;
+      if (!r.ok) return ($('#cmd-err').textContent = errorText(r));
+      toast(t('cmdQueued')); watchCommands(d, $('#cmds'));
+    };
   }
 
   // Add (d empty) or edit one lamp. Every field of the devices table that a person keeps up to date.
@@ -227,17 +244,41 @@
   const kpi = (label, value, href, dot = '') => `<${href ? `a href="${href}"` : 'div'} class="kpi"><span>${dot}${label}</span><strong>${value}</strong></${href ? 'a' : 'div'}>`;
   const ratio = l => { const n = s => l.filter(d => d.state === s).length; return `<div class="ratio" aria-hidden="true"><i class="r-on" style="flex:${n('on')}"></i><i class="r-off" style="flex:${n('off')}"></i><i style="flex:${n('wait')}"></i></div>`; };
   const count = s => devices.filter(d => d.state === s).length;
-  // The five buttons of each row in the device list, as in the SolarStreetLink draft.
+  // ---------- Repairs ----------
+  const openOrders = () => orders.filter(o => o.status !== 'done');
+  const levelBadge = l => `<span class="badge lv${l}">${t('level' + l)}</span>`;
+  const day = ts => date(ts, { day: 'numeric', month: 'short', year: 'numeric' });
+  const dueText = o => (o.status === 'done' ? t('closedOn', { d: day(o.closed_at) }) : t(o.due < Date.now() ? 'overdue' : 'due', { d: day(o.due) }));
+  const lightCount = o => (o.status === 'done' ? new Set(o.lights.map(l => l.id)).size : o.open.length);
+  const levelTiles = tag => [1, 2, 3].map(l => {
+    const n = openOrders().filter(o => o.level === l).length;
+    return tag === 'a' ? `<a class="tier lv${l}" href="#/repairs?level=${l}"><b>${t('level' + l)}</b><strong>${n}</strong><span>${t('lim' + l)}</span></a>`
+      : `<button class="tier lv${l}" data-level="${l}" aria-pressed="${state.level === l}"><b>${t('level' + l)}</b><strong>${n}</strong><span>${t('cond' + l)}</span><span>${t('act' + l)}</span><em>${t('lim' + l)}</em></button>`;
+  }).join('');
+  function orderDialog(o) {
+    const when = ts => date(ts, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    openDialog(`${o.code}: ${o.area}`, `<div class="order-top">${levelBadge(o.level)}<span>${t('st_' + o.status)}</span><span>${dueText(o)}</span></div>
+      <section><h3>${t('lightsH')} (${lightCount(o)})</h3><ul class="plain">${o.lights.map(l => `<li><b>${esc(l.name)}</b><span>${l.cleared ? t('fFixed', { d: when(l.cleared) }) : t(l.reason === 'lamp' ? 'fLamp' : 'fOffline')}</span></li>`).join('')}</ul></section>
+      <section><h3>${t('historyH')}</h3><ul class="plain">${o.events.map(e => `<li><b>${when(e.at)}</b><span>${t('level' + e.level)} · ${t('st_' + e.status)} · ${esc(e.user || t('bySystem'))}</span></li>`).join('')}</ul></section>
+      <p class="error" id="form-err"></p>`, o.status !== 'done' && canControl() ? `<button class="btn primary" id="ok">${t('go_' + o.status)}</button>` : '');
+    if ($('#ok')) $('#ok').onclick = async () => {
+      $('#ok').disabled = true;
+      const r = await sendJson('POST', '/api/repairs/next', { id: o.id, from: o.status }).catch(() => ({ ok: false }));
+      if (!r.ok) { if ($('#ok')) $('#ok').disabled = false; $('#form-err').textContent = errorText(r); return; }
+      dlg.close(); await load(); render(); toast(t('moved', { id: o.code, s: t('st_' + r.moved) }));
+    };
+  }
+  // The five buttons of each row in the device list, as in the draft: details, adjust light, lamp settings, read now, remove.
   // A button the user may not use, or that needs an IMEI the lamp does not have, is shown disabled.
   const ROW_ACTIONS = {
     details: { label: 'details', ok: () => true, run: d => details(d) },
-    adjust: { label: 'lampSettings', ok: d => !!d.imei, run: d => settingsDialog(d) },
-    edit: { label: 'editLamp', ok: () => isAdmin(), run: d => lampDialog(d) },
-    refresh: { label: 'cmdRefresh', ok: d => !!d.imei && canControl(), run: async d => {
+    adjust: { label: 'adjust', ok: d => !!d.imei && canControl(), run: d => controlDialog(d) },
+    edit: { label: 'edit', ok: d => !!d.imei, run: d => settingsDialog(d) },
+    refresh: { label: 'refresh', ok: d => !!d.imei && canControl(), run: async d => {
       const r = await sendJson('POST', '/api/commands', { device_id: d.id, action: 'refresh' }).catch(() => ({ ok: false }));
       toast(r.ok ? t('cmdQueued') : errorText(r));
     } },
-    del: { label: 'delLamp', ok: () => isAdmin(), run: d => removeDialog(d) },
+    del: { label: 'del', ok: () => isAdmin(), run: d => removeDialog(d) },
   };
   const rowActions = d => Object.entries(ROW_ACTIONS).map(([a, x]) => `<button class="icon-btn ${a === 'del' ? 'red' : ''}" data-act="${a}" data-id="${d.id}" title="${t(x.label)}" aria-label="${t(x.label)}: ${esc(d.name)}" ${x.ok(d) ? '' : 'disabled'}>${icon(a)}</button>`).join('');
   const openButtons = main => $$('[data-open]', main).forEach(b => (b.onclick = () => details(devices.find(d => d.id === +b.dataset.open))));
@@ -249,7 +290,8 @@
       const attn = [...devices.filter(d => d.state === 'off').map(d => [d, badge(d), ago(d.updated)]),
         ...devices.filter(d => d.state === 'on' && d.warning_flags).map(d => [d, `<span class="badge warn">${esc(d.warnings(t('warnNames'))[0])}</span>`, unit(d.battery_voltage, 2, 'V')])];
       main.innerHTML = `${head('dashboard', t('dashSub'))}
-        <div class="kpis five">${kpi(t('total'), num(devices.length), '#/devices?')}${kpi(t('online'), num(count('on')), '#/devices?status=on', '<i class="dot-on"></i>')}${kpi(t('offline'), num(count('off')), '#/devices?status=off', '<i class="dot-off"></i>')}${kpi(t('noData'), num(count('wait')), '#/devices?status=wait', '<i class="dot-wait"></i>')}${kpi(t('lit'), num(lit), '')}</div>
+        <div class="kpis">${kpi(t('total'), num(devices.length), '#/devices?')}${kpi(t('online'), num(count('on')), '#/devices?status=on', '<i class="dot-on"></i>')}${kpi(t('offline'), num(count('off')), '#/devices?status=off', '<i class="dot-off"></i>')}${kpi(t('lit'), num(lit), '')}</div>
+        <section class="card"><h2>${t('repOpen')}</h2><div class="tiers">${levelTiles('a')}</div></section>
         <div class="dash">
           <section class="card map-card"><h2>${t('locations')}</h2><div id="map"></div>${miss ? `<p class="foot">${t('noCoords', { n: miss })}</p>` : ''}</section>
           <section class="card"><h2>${t('attention')}</h2>${attn.length ? `<ul class="attn">${attn.map(([d, b, x]) => `<li><button data-open="${d.id}"><span>${esc(d.name)}</span>${b}<small>${x}</small></button></li>`).join('')}</ul>` : `<p>${t(count('on') ? 'reportingGood' : 'noReports')}</p>`}</section>
@@ -299,24 +341,48 @@
       paint();
     },
 
+    repairs(main) {
+      const list = orders.filter(o => (o.status === 'done') === state.done && (!state.level || o.level === state.level))
+        .sort((a, b) => (state.done ? +new Date(b.closed_at) - +new Date(a.closed_at) : b.level - a.level || a.due - b.due));
+      main.innerHTML = `${head('repairs', t('repSub'), `<div class="segment" role="group" aria-label="${t('status')}"><button data-done="" aria-pressed="${!state.done}">${t('stAll')}</button><button data-done="1" aria-pressed="${state.done}">${t('st_done')}</button></div>`)}
+        <div class="tiers full">${levelTiles('button')}</div>
+        <section class="card flush">${list.length ? `<ul class="orders">${list.map(o => `<li><div class="o-main"><b>${esc(o.area)}</b><small>${o.code} · ${t('nLights', { n: lightCount(o) })}</small></div>${levelBadge(o.level)}<span class="o-st">${t('st_' + o.status)}</span><span class="o-due ${o.status !== 'done' && o.due < Date.now() ? 'error' : ''}">${dueText(o)}</span><button class="btn" data-o="${o.id}" aria-label="${t('viewOrder')} ${o.code}">${t('viewOrder')}</button></li>`).join('')}</ul>` : `<p class="empty">${t('noOrders')}</p>`}</section>
+        <p class="foot">${t('repRule')}</p>`;
+      const refocus = s => { render(); $(s)?.focus(); };
+      $$('[data-level]', main).forEach(b => (b.onclick = () => { const l = +b.dataset.level; state.level = state.level === l ? 0 : l; refocus(`[data-level="${l}"]`); }));
+      $$('[data-done]', main).forEach(b => (b.onclick = () => { state.done = !!b.dataset.done; refocus(`[data-done="${b.dataset.done}"]`); }));
+      $$('[data-o]', main).forEach(b => (b.onclick = () => orderDialog(orders.find(o => o.id === +b.dataset.o))));
+    },
+
     async analytics(main) {
       const period = state.period, withData = devices.filter(d => d.battery_voltage !== null).sort(byName);
       let rows;
       try { rows = await getJson('/api/energy?period=' + period); } catch { if (main.isConnected) main.innerHTML = `${head('analytics', t('anaSub'))}<p class="notice">${t('liveNoServer')}</p>`; return; }
       if (!main.isConnected || period !== state.period) return;
+      // Lights that report a percentage are counted by it, as in the draft. These lamps report only volts, so then by voltage (12 V battery).
+      const pct = devices.map(d => d.battery_percent).filter(v => v !== null), volts = devices.map(d => d.battery_voltage).filter(v => v !== null);
+      const bat = pct.length ? { title: 'batDist', labels: ['0–19%', '20–39%', '40–59%', '60–79%', '80–100%'], values: [0, 1, 2, 3, 4].map(i => pct.filter(v => Math.min(4, Math.floor(v / 20)) === i).length) }
+        : { title: 'batDistV', labels: ['< 12.0 V', '12.0–12.4 V', '12.5–12.9 V', '13.0–13.4 V', '≥ 13.5 V'], values: [0, 1, 2, 3, 4].map(i => (volts.length ? volts.filter(v => [12, 12.5, 13, 13.5].filter(e => v >= e).length === i).length : null)) };
       const sum = k => (rows.every(r => r[k] === null) ? null : rows.reduce((a, r) => a + (r[k] ?? 0), 0)), kwh = v => (v === null ? '–' : `${num(v, 2)} <small>kWh</small>`);
       main.innerHTML = `${head('analytics', t('anaSub'), `<div class="segment" role="group" aria-label="${t('period')}">${['week', 'month', 'year'].map(p => `<button data-p="${p}" aria-pressed="${p === period}">${t(p)}</button>`).join('')}</div>`)}
         <div class="kpis three">${kpi(t('total'), num(devices.length), '')}${kpi(t('made'), kwh(sum('made')), '')}${kpi(t('used'), kwh(sum('used')), '')}</div>
         <section class="card"><h2>${t('energy')}</h2><p class="sub">${t('energyNote')}</p><div id="c-energy"></div></section>
-        <div class="two"><section class="card"><h2>${t('statusNow')}</h2>${ratio(devices)}<p class="split"><span><i class="dot-on"></i>${t('online')} <b>${count('on')}</b></span><span><i class="dot-off"></i>${t('offline')} <b>${count('off')}</b></span><span><i class="dot-wait"></i>${t('noData')} <b>${count('wait')}</b></span></p>${count('wait') ? `<p class="foot">${t('noDataHelp')}</p>` : ''}</section>
-        <section class="card"><h2>${t('perDevice')}</h2><p class="sub">${t('perSub')}</p>${withData.length ? `<form id="pick"><select name="d" aria-label="${t('chooseDevice')}">${withData.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select><button class="btn primary">${t('graphs')}</button></form>` : `<p>${t('noData')}</p>`}</section></div>`;
+        <div class="two"><section class="card"><h2>${t(bat.title)}</h2><p class="sub">${t(bat.title + 'Sub')}</p><div id="c-bat"></div></section>
+        <div class="stack"><section class="card"><h2>${t('statusNow')}</h2>${ratio(devices)}<p class="split"><span><i class="dot-on"></i>${t('online')} <b>${count('on')}</b></span><span><i class="dot-off"></i>${t('offline')} <b>${count('off')}</b></span><span><i class="dot-wait"></i>${t('noData')} <b>${count('wait')}</b></span></p>${count('wait') ? `<p class="foot">${t('noDataHelp')}</p>` : ''}</section>
+        <section class="card"><h2>${t('perDevice')}</h2><p class="sub">${t('perSub')}</p>${withData.length ? `<form id="pick"><input list="names" name="d" required autocomplete="off" aria-label="${t('chooseDevice')}" placeholder="${t('chooseDevice')}"><datalist id="names">${withData.map(d => `<option value="${esc(d.name)}">`).join('')}</datalist><button class="btn primary">${t('graphs')}</button></form><p class="error" id="pick-err" role="alert"></p>` : `<p>${t('noData')}</p>`}</section></div></div>`;
       $$('[data-p]', main).forEach(b => (b.onclick = async () => { state.period = b.dataset.p; await pages.analytics(main); $(`[data-p="${state.period}"]`)?.focus(); }));
       const year = period === 'year';
       chart($('#c-energy'), { type: 'bar', height: 240, title: t('energy'), unit: 'kWh', tableLabel: t('table'), empty: t('noReadings'), format: v => num(v, 2),
         labels: rows.map(r => date(r.t, year ? { month: 'short' } : { day: 'numeric', month: 'short' })),
         longLabels: rows.map(r => date(r.t, year ? { month: 'long', year: 'numeric' } : { weekday: 'short', day: 'numeric', month: 'short' })),
         series: [{ name: t('madeS'), color: css('--series-1'), values: rows.map(r => r.made) }, { name: t('usedS'), color: css('--series-2'), values: rows.map(r => r.used) }] });
-      if ($('#pick')) $('#pick').onsubmit = e => { e.preventDefault(); graphs(devices.find(d => d.id === +e.target.d.value)); };
+      chart($('#c-bat'), { type: 'bar', height: 210, direct: true, title: t(bat.title), tableLabel: t('table'), empty: t('noReadings'), format: v => num(v), labels: bat.labels, series: [{ name: t('count'), color: css('--series-1'), values: bat.values }] });
+      if ($('#pick')) $('#pick').onsubmit = e => {
+        e.preventDefault();
+        const v = e.target.d.value.trim().toLowerCase(), d = withData.find(x => x.name.toLowerCase() === v);
+        $('#pick-err').textContent = d ? '' : t('unknown');
+        if (d) graphs(d);
+      };
     },
 
     settings(main) {
@@ -325,7 +391,7 @@
         <section class="card"><h2>${t('preferences')}</h2><div class="pref"><span>${t('language')}</span>${seg('language', [['en', 'English'], ['th', 'ไทย']])}</div><div class="pref"><span>${t('theme')}</span>${seg('theme', [['light', t('lightT')], ['dark', t('dark')], ['auto', t('auto')]])}</div></section>
         <section class="card"><h2>${t('myAccount')}</h2><div class="pref"><span>${t('uName')}</span><b>${esc(user.name)}</b></div><div class="pref"><span>${t('email')}</span><b>${esc(user.email)}</b></div><div class="pref"><span>${t('uRole')}</span><b>${t(user.role)}</b></div><div class="pref"><span>${t('pwChanged')}</span><b>${user.password_changed_at ? date(user.password_changed_at, { dateStyle: 'medium' }) : '–'}</b></div>
           <div class="btn-row"><button class="btn" id="me-edit">${t('editName')}</button><button class="btn" id="me-pw">${t('changePw')}</button></div></section>
-        <section class="card"><h2>${t('system')}</h2><div class="pref"><span>${t('version')}</span><b>CPRU draft 0.3</b></div><div class="pref"><span>${t('source')}</span><b>${t('dataSource')}</b></div><div class="pref"><span>${t('inventory')}</span><b>${num(devices.length)}</b></div></section></div>`;
+        <section class="card"><h2>${t('system')}</h2><div class="pref"><span>${t('version')}</span><b>CPRU 0.4</b></div><div class="pref"><span>${t('source')}</span><b>${t('dataSource')}</b></div><div class="pref"><span>${t('inventory')}</span><b>${num(devices.length)}</b></div></section></div>`;
       $$('[data-set]', main).forEach(b => (b.onclick = () => {
         const key = b.dataset.set === 'language' ? 'lang' : 'theme';
         state[key] = b.dataset.v; store.set(key, b.dataset.v); applyTheme(); render();
@@ -500,10 +566,10 @@
     dialogForm(f, val => (val.name.trim() ? {} : { name: t('required') }), val => sendJson('PUT', '/api/me', { name: val.name }), r => { user = r.user; dlg.close(); render(); });
   }
 
-  // Sign-in page from the draft. While there is no account at all it makes the first admin instead.
+  // Sign-in page from the draft, with real accounts instead of the preview choice. While there is no account at all it makes the first admin instead.
   function loginPage(app) {
     const setup = firstRun;
-    app.innerHTML = `<main class="login"><img src="lamp.png" alt="" width="788" height="788"><div class="login-box"><div class="brand">${icon('sun')}<b>CPRU Solar Street Light</b></div>
+    app.innerHTML = `<main class="login"><img src="lamp.png" alt="" width="788" height="788"><div class="login-box"><div class="brand">${icon('sun')}<b>SolarStreetLink</b></div>
       <h1>${t(setup ? 'setupH' : 'welcome')}</h1><p>${t(setup ? 'setupSub' : 'signinSub')}</p>
       <form id="login" novalidate>${setup ? `<label class="field"><span>${t('uName')}</span><input name="name" required maxlength="60" autocomplete="name"><small class="error" data-err="name"></small></label>` : ''}
       <label class="field"><span>${t('email')}</span><input type="email" name="email" required maxlength="120" autocomplete="username" spellcheck="false"><small class="error" data-err="email"></small></label>
@@ -547,24 +613,25 @@
     if (map) { mapView = { center: map.getCenter(), zoom: map.getZoom() }; map.remove(); map = null; }
     repaint = null; stale = false;
     const app = $('#app');
-    if (!user) { loginPage(app); document.title = 'CPRU Solar Street Light'; clearCharts(); return; }
+    if (!user) { loginPage(app); document.title = 'SolarStreetLink'; clearCharts(); return; }
     if (!devices) { app.innerHTML = `<p class="empty">${t(serverOk ? 'loading' : 'liveNoServer')}</p>`; return; }
     const [path, query] = location.hash.replace(/^#\/?/, '').split('?');
     if (query !== undefined) {
       const p = new URLSearchParams(query);
-      Object.assign(state, { q: '', area: p.get('area') || '', status: p.get('status') || '', page: 1 });
+      Object.assign(state, { q: '', area: p.get('area') || '', status: p.get('status') || '', page: 1, level: +p.get('level') || 0, done: false });
       history.replaceState(null, '', '#/' + path);
     }
-    const allowed = Object.keys(pages).filter(r => r !== 'users' || isAdmin());
+    // The draft's menu, then Users for admins.
+    const allowed = ['dashboard', 'devices', 'repairs', 'analytics', 'settings', 'users'].filter(r => r !== 'users' || isAdmin());
     const route = allowed.includes(path) ? path : 'dashboard';
-    app.innerHTML = `<div class="shell"><aside><div class="brand">${icon('sun')}<div><b>CPRU Street Light</b><small>${t('tagline')}</small></div></div>
+    app.innerHTML = `<div class="shell"><aside><div class="brand">${icon('sun')}<div><b>SolarStreetLink</b><small>${t('tagline')}</small></div></div>
       <nav>${allowed.map(r => `<a href="#/${r}" ${r === route ? 'aria-current="page"' : ''}>${icon(r)}<span>${t(r)}</span></a>`).join('')}</nav>
       <div class="account"><div><b>${esc(user.name)}</b><small>${t(user.role)}</small></div><button class="icon-btn" id="signout" title="${t('signout')}" aria-label="${t('signout')}">${icon('signout')}</button></div></aside>
       <div class="content"><div class="draft" id="live" role="status"></div><main id="main"></main></div></div>`;
     banner();
     $('#signout').onclick = signOut;
     pages[route]($('#main'));
-    document.title = `${t(route)} – CPRU Solar Street Light`;
+    document.title = `${t(route)} – SolarStreetLink`;
     clearCharts();
   }
 
