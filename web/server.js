@@ -1,0 +1,409 @@
+// CPRU Solar Street Light website: PostgreSQL -> web page, and lamp edits back to PostgreSQL.
+// Lamp reports are saved by Node-RED (tab 6 Storage), not here.
+// Every page needs a sign-in (users and sessions tables). It also only answers to the host names in ALLOWED_HOSTS.
+//   npm start          (or the "web" service in ../docker-compose.yml)
+const http = require('node:http');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { Pool } = require('pg');
+
+const {
+  PGHOST = '127.0.0.1', PGPORT = 5432, PGDATABASE = 'solar', PGUSER = 'solar_app', PGPASSWORD,
+  PORT = 5180, LISTEN = '127.0.0.1',
+} = process.env;
+if (!PGPASSWORD) throw new Error('no database password: set PGPASSWORD (APP_DB_PASSWORD in ../.env)');
+const SECURE_COOKIE = process.env.SECURE_COOKIE === '1';   // set 1 behind HTTPS
+const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS || `localhost:${PORT},127.0.0.1:${PORT}`).split(',').map(s => s.trim());
+
+const db = new Pool({ host: PGHOST, port: +PGPORT, database: PGDATABASE, user: PGUSER, password: PGPASSWORD, connectionTimeoutMillis: 5000 });
+db.on('error', e => console.error('database:', e.message));        // an idle connection was lost, the pool opens a new one
+const log = (...a) => console.log(new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Bangkok' }), ...a);
+
+// ─── Reading ─────────────────────────────────────────────────────────────────
+const VALUES = ['battery', 'led', 'solar'].flatMap(p => [`avg(${p}_voltage) AS "${p}V"`, `avg(${p}_current_ma) AS "${p}Ma"`, `avg(${p}_power) AS "${p}W"`])
+  .concat('max(charge_capacity) AS charge', 'max(discharge_capacity) AS discharge').join(', ');
+const TODAY = `(now() AT TIME ZONE 'Asia/Bangkok')::date`;
+
+// Every hour or day is returned, also the ones without readings, so gaps stay visible.
+const HISTORY = {
+  hour: `SELECT extract(epoch FROM h)::float8 * 1000 AS t, ${VALUES}
+         FROM generate_series(date_trunc('hour', now()) - interval '24 hours', date_trunc('hour', now()), '1 hour') h
+         LEFT JOIN readings r ON r.device_id = $1 AND r.reported_at >= h AND r.reported_at < h + interval '1 hour' GROUP BY h ORDER BY h`,
+  day: `SELECT extract(epoch FROM s)::float8 * 1000 AS t, ${VALUES}
+        FROM generate_series(0, 13) n, LATERAL (SELECT (${TODAY} - 13 + n)::timestamp AT TIME ZONE 'Asia/Bangkok' AS s) x
+        LEFT JOIN readings r ON r.device_id = $1 AND r.reported_at >= s AND r.reported_at < s + interval '1 day' GROUP BY s ORDER BY s`,
+};
+const energyDays = n => `SELECT extract(epoch FROM (${TODAY} - ${n - 1} + i)::timestamp AT TIME ZONE 'Asia/Bangkok')::float8 * 1000 AS t,
+    sum(solar_wh) / 1000 AS made, sum(led_wh) / 1000 AS used
+  FROM generate_series(0, ${n - 1}) i LEFT JOIN energy_daily ON day = ${TODAY} - ${n - 1} + i GROUP BY i ORDER BY i`;
+const ENERGY = {
+  week: energyDays(7), month: energyDays(30),
+  year: `SELECT extract(epoch FROM m AT TIME ZONE 'Asia/Bangkok')::float8 * 1000 AS t, sum(solar_wh) / 1000 AS made, sum(led_wh) / 1000 AS used
+         FROM generate_series(date_trunc('month', ${TODAY}::timestamp) - interval '11 months', date_trunc('month', ${TODAY}::timestamp), '1 month') m
+         LEFT JOIN energy_daily ON day >= m AND day < m + interval '1 month' GROUP BY m ORDER BY m`,
+};
+const pick = (table, key) => (Object.hasOwn(table, key) ? table[key] : null);
+const isId = v => /^\d{1,9}$/.test(v || '');
+
+// ─── Writing ─────────────────────────────────────────────────────────────────
+class BadRequest extends Error {}
+
+// Checks the form of the add and edit dialogs. Returns the values for the devices table.
+async function lampFields(b) {
+  const text = (v, max) => { const s = typeof v === 'string' ? v.trim() : ''; if (s.length > max) throw new BadRequest('too long'); return s || null; };
+  const f = {
+    name: text(b.name, 60), serial: text(b.serial, 32), imei: text(b.imei, 15), qr_code: text(b.qr_code, 4),
+    note: text(b.note, 1000), area: text(b.area, 40),
+  };
+  if (!f.name) throw new BadRequest('name');
+  if (f.serial && !/^[A-Za-z0-9]{32}$/.test(f.serial)) throw new BadRequest('serial');
+  if (f.imei && !/^\d{15}$/.test(f.imei)) throw new BadRequest('imei');
+  if (!f.serial && !f.imei) throw new BadRequest('serial or imei');
+  if (f.qr_code && !/^\d{4}$/.test(f.qr_code)) throw new BadRequest('qr_code');
+  const coord = (v, lim) => { if (v === '' || v === null || v === undefined) return null; const n = Number(v); if (!Number.isFinite(n) || Math.abs(n) > lim) throw new BadRequest('coordinates'); return n; };
+  f.latitude = coord(b.latitude, 90); f.longitude = coord(b.longitude, 180);
+  if ((f.latitude === null) !== (f.longitude === null)) throw new BadRequest('coordinates');
+  f.area_id = null;
+  if (f.area) {
+    await db.query('INSERT INTO areas (name) VALUES ($1) ON CONFLICT (name) DO NOTHING', [f.area]);
+    f.area_id = (await db.query('SELECT id FROM areas WHERE name = $1', [f.area])).rows[0].id;
+  }
+  delete f.area;
+  return f;
+}
+const COLS = ['name', 'serial', 'imei', 'qr_code', 'area_id', 'latitude', 'longitude', 'note'];
+
+// ─── Lamp settings, G7 registers 200-231 (G7_20230414_EN.md) ─────────────────
+// Only the lighting schedule can be changed from the website. Battery and LED current settings
+// are shown but kept: a wrong value there can damage the battery or the LED.
+const SETTINGS = [
+  { reg: 200, key: 'battery_type', unit: '', scale: 1, choices: ['lead-acid', 'lithium'] },
+  { reg: 201, key: 'boost_V', unit: 'V', scale: 100 }, { reg: 202, key: 'float_V', unit: 'V', scale: 100 },
+  { reg: 203, key: 'low_cutoff_V', unit: 'V', scale: 100 }, { reg: 204, key: 'recovery_V', unit: 'V', scale: 100 },
+  { reg: 205, key: 'temp_comp', unit: 'mV/°C', scale: 100 }, { reg: 206, key: 'eco_mode', unit: '', scale: 1, choices: ['off', 'on'] },
+  { reg: 207, key: 'saving_V', unit: 'V', scale: 100 }, { reg: 208, key: 'super_saving_V', unit: 'V', scale: 100 },
+  { reg: 209, key: 'dusk_V', unit: 'V', scale: 10 }, { reg: 210, key: 'led_mA', unit: 'mA', scale: 1 },
+  { reg: 211, key: 'output_mode', unit: '', scale: 1, choices: ['normal', 'motion'], edit: true },
+  ...[1, 2, 3, 4, 5].flatMap(n => [
+    { reg: 209 + n * 3, key: `p${n}_hours`, unit: 'h', scale: 100, min: 0, max: 9, step: 0.01, edit: true },
+    { reg: 210 + n * 3, key: `p${n}_motion`, unit: '%', scale: 1, min: 0, max: 100, step: 1, edit: true },
+    { reg: 211 + n * 3, key: `p${n}_nobody`, unit: '%', scale: 1, min: 0, max: 100, step: 1, edit: true },
+  ]),
+  { reg: 227, key: 'motion_hold_s', unit: 's', scale: 100, min: 0, max: 300, step: 1, edit: true },
+  { reg: 228, key: 'morning', unit: '', scale: 1, choices: ['off', 'on'], edit: true },
+  { reg: 229, key: 'morning_hours', unit: 'h', scale: 100, min: 0, max: 9, step: 0.01, edit: true },
+  { reg: 230, key: 'morning_motion', unit: '%', scale: 1, min: 0, max: 100, step: 1, edit: true },
+  { reg: 231, key: 'morning_nobody', unit: '%', scale: 1, min: 0, max: 100, step: 1, edit: true },
+];
+const fromRegister = (f, raw) => (f.choices ? raw : Math.round(raw / f.scale * 100) / 100);
+// The 32 registers to write: the last ones read from the lamp, with the changed lighting values.
+async function newSettings(deviceId, values) {
+  const row = (await db.query("SELECT registers FROM device_settings WHERE device_id = $1 AND read_at > now() - interval '1 day'", [deviceId])).rows[0];
+  if (!row) throw new BadRequest('readFirst');
+  if (!values || typeof values !== 'object') throw new BadRequest('values');
+  const regs = [...row.registers], changes = {};
+  for (const [key, v] of Object.entries(values)) {
+    const f = SETTINGS.find(x => x.key === key && x.edit);
+    if (!f || typeof v !== 'number' || !Number.isFinite(v)) throw new BadRequest(key);
+    if (f.choices ? !Number.isInteger(v) || v < 0 || v >= f.choices.length : v < f.min || v > f.max) throw new BadRequest(key);
+    const raw = Math.round(v * f.scale);
+    if (regs[f.reg - 200] !== raw) { regs[f.reg - 200] = raw; changes[key] = v; }
+  }
+  if (!Object.keys(changes).length) throw new BadRequest('noChange');
+  return { registers: regs, changes };
+}
+
+// ─── Accounts ────────────────────────────────────────────────────────────────
+// Passwords: scrypt with a random salt, stored as $scrypt$N=16384,r=8,p=1$<salt>$<hash> (base64).
+const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+const scrypt = (pw, salt) => new Promise((ok, no) => crypto.scrypt(pw.normalize('NFKC'), salt, 32, SCRYPT, (e, k) => (e ? no(e) : ok(k))));
+async function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  return `$scrypt$N=${SCRYPT.N},r=${SCRYPT.r},p=${SCRYPT.p}$${salt.toString('base64')}$${(await scrypt(pw, salt)).toString('base64')}`;
+}
+async function checkPassword(pw, stored) {
+  const m = /^\$scrypt\$N=16384,r=8,p=1\$([^$]+)\$([^$]+)$/.exec(stored || '');
+  const want = m ? Buffer.from(m[2], 'base64') : Buffer.alloc(32);
+  const got = await scrypt(pw, m ? Buffer.from(m[1], 'base64') : Buffer.alloc(16));   // same work when the email is unknown
+  return !!m && crypto.timingSafeEqual(got, want);
+}
+const sha256 = v => crypto.createHash('sha256').update(v).digest('hex');
+const SESSION_DAYS = 7, COOKIE = 'cpru_session';
+
+// Five wrong passwords in 15 minutes for one email, or 30 from one address, wait until the 15 minutes are over.
+// (Behind Docker or a proxy every browser can share one address, so that limit is higher.)
+const failures = new Map();
+const tooMany = key => { const f = failures.get(key); return f && f.until > Date.now() && f.n >= (key[0] === 'i' ? 30 : 5); };
+const failed = key => { const f = failures.get(key); failures.set(key, f && f.until > Date.now() ? { n: f.n + 1, until: f.until } : { n: 1, until: Date.now() + 15 * 60e3 }); };
+setInterval(() => { for (const [k, f] of failures) if (f.until < Date.now()) failures.delete(k); }, 60e3).unref();
+
+const USER_COLS = 'id, name, email, role, language, theme, active, created_at, updated_at, password_changed_at, last_login_at';
+async function startSession(ctx, user) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  await db.query(`INSERT INTO sessions (token_hash, user_id, expires_at, user_agent) VALUES ($1, $2, now() + interval '${SESSION_DAYS} days', left($3, 300))`,
+    [sha256(token), user.id, ctx.req.headers['user-agent'] || null]);
+  await db.query('UPDATE users SET last_login_at = now() WHERE id = $1', [user.id]);
+  ctx.cookie = `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}${SECURE_COOKIE ? '; Secure' : ''}`;
+}
+// The signed-in user of a request, or null. Also keeps the session alive for another SESSION_DAYS.
+async function sessionUser(req) {
+  const token = /(?:^|;\s*)cpru_session=([\w-]{43})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
+  if (!token) return null;
+  const { rows } = await db.query(`UPDATE sessions s SET last_seen_at = now(), expires_at = now() + interval '${SESSION_DAYS} days'
+    FROM users u WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id AND u.active
+    RETURNING ${USER_COLS.split(', ').map(c => 'u.' + c).join(', ')}, s.token_hash`, [sha256(token)]);
+  return rows[0] || null;
+}
+setInterval(() => db.query('DELETE FROM sessions WHERE expires_at < now()').catch(() => {}), 3600e3).unref();
+
+// admin: everything. operator: control lights and change their settings. viewer: monitor only.
+const ROLES = ['admin', 'operator', 'viewer'];
+function userFields(b, { password } = {}) {
+  const f = {
+    name: typeof b.name === 'string' ? b.name.trim() : '',
+    email: typeof b.email === 'string' ? b.email.trim().toLowerCase() : '',
+    role: b.role, active: b.active,
+  };
+  if (!f.name || f.name.length > 60) throw new BadRequest('name');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email) || f.email.length > 120) throw new BadRequest('email');
+  if (!ROLES.includes(f.role)) throw new BadRequest('role');
+  if (typeof f.active !== 'boolean') f.active = true;
+  if (password !== undefined) checkNewPassword(password);
+  return f;
+}
+function checkNewPassword(pw) {
+  if (typeof pw !== 'string' || pw.length < 8 || pw.length > 200) throw new BadRequest('password');
+}
+const publicUser = u => u && Object.fromEntries(USER_COLS.split(', ').map(c => [c, u[c]]));
+const activeAdmins = async (exceptId = 0) => +(await db.query("SELECT count(*) FROM users WHERE role = 'admin' AND active AND id <> $1", [exceptId])).rows[0].count;
+
+// Who may use a route. Not listed: any signed-in user.
+const PUBLIC = new Set(['GET /api/session', 'POST /api/login', 'POST /api/logout', 'POST /api/setup']);
+const OPERATOR = new Set(['POST /api/commands']);   // admin too
+const ADMIN = new Set(['POST /api/devices', 'PUT /api/devices', 'DELETE /api/devices', 'GET /api/users', 'POST /api/users', 'PUT /api/users', 'POST /api/users/password']);
+
+const api = {
+  // ── sign-in ──
+  'GET /api/session': async (q, b, ctx) => ({ user: publicUser(ctx.user), firstRun: !ctx.user && !+(await db.query('SELECT count(*) FROM users')).rows[0].count }),
+  // The first account, made from the sign-in page while there is none. It is always an admin.
+  'POST /api/setup': async (q, b, ctx) => {
+    const f = userFields({ ...b, role: 'admin', active: true }, { password: b.password });
+    const hash = await hashPassword(b.password);
+    const { rows } = await db.query(`INSERT INTO users (name, email, role, password_hash, password_changed_at, language, theme)
+      SELECT $1, $2, 'admin', $3, now(), $4, $5 WHERE NOT EXISTS (SELECT FROM users) RETURNING ${USER_COLS}`,
+      [f.name, f.email, hash, b.language === 'en' ? 'en' : 'th', ['light', 'dark'].includes(b.theme) ? b.theme : 'auto']);
+    if (!rows.length) return { status: 409, error: 'setupDone' };
+    await startSession(ctx, rows[0]);
+    log(`first admin ${f.email}`);
+    return { user: publicUser(rows[0]) };
+  },
+  'POST /api/login': async (q, b, ctx) => {
+    const email = typeof b.email === 'string' ? b.email.trim().toLowerCase() : '', pw = typeof b.password === 'string' ? b.password : '';
+    const ip = ctx.req.socket.remoteAddress;
+    if (tooMany('e:' + email) || tooMany('i:' + ip)) return { status: 429, error: 'tooMany' };
+    const u = (await db.query(`SELECT ${USER_COLS}, password_hash FROM users WHERE email = $1`, [email])).rows[0];
+    const ok = await checkPassword(pw, u?.password_hash);
+    if (!ok || !u.active) { failed('e:' + email); failed('i:' + ip); return { status: 401, error: ok ? 'inactive' : 'wrongLogin' }; }
+    failures.delete('e:' + email);
+    await startSession(ctx, u);
+    log(`signed in ${email}`);
+    return { user: publicUser(u) };
+  },
+  'POST /api/logout': async (q, b, ctx) => {
+    if (ctx.user) await db.query('DELETE FROM sessions WHERE token_hash = $1', [ctx.user.token_hash]);
+    ctx.cookie = `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+    return { ok: true };
+  },
+
+  // ── own account ──
+  'PUT /api/me': async (q, b, ctx) => {
+    const name = typeof b.name === 'string' ? b.name.trim() : ctx.user.name;
+    if (!name || name.length > 60) throw new BadRequest('name');
+    const language = ['th', 'en'].includes(b.language) ? b.language : ctx.user.language;
+    const theme = ['light', 'dark', 'auto'].includes(b.theme) ? b.theme : ctx.user.theme;
+    const { rows } = await db.query(`UPDATE users SET name = $2, language = $3, theme = $4, updated_at = CASE WHEN name <> $2 THEN now() ELSE updated_at END
+      WHERE id = $1 RETURNING ${USER_COLS}`, [ctx.user.id, name, language, theme]);
+    return { user: publicUser(rows[0]) };
+  },
+  // Signs out every other browser of this user.
+  'POST /api/me/password': async (q, b, ctx) => {
+    const { password_hash } = (await db.query('SELECT password_hash FROM users WHERE id = $1', [ctx.user.id])).rows[0];
+    if (!(await checkPassword(typeof b.current === 'string' ? b.current : '', password_hash))) return { status: 400, error: 'bad', field: 'current' };
+    checkNewPassword(b.password);
+    await db.query('UPDATE users SET password_hash = $2, password_changed_at = now() WHERE id = $1', [ctx.user.id, await hashPassword(b.password)]);
+    await db.query('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [ctx.user.id, ctx.user.token_hash]);
+    log(`password changed ${ctx.user.email}`);
+    return { ok: true };
+  },
+
+  // ── user accounts (admin) ──
+  'GET /api/users': async () => (await db.query(`SELECT ${USER_COLS} FROM users ORDER BY active DESC, name, email`)).rows,
+  'POST /api/users': async (q, b, ctx) => {
+    const f = userFields(b, { password: b.password });
+    const { rows } = await db.query(`INSERT INTO users (name, email, role, active, password_hash, password_changed_at) VALUES ($1, $2, $3, $4, $5, now()) RETURNING id`,
+      [f.name, f.email, f.role, f.active, await hashPassword(b.password)]);
+    log(`${ctx.user.email} added user ${f.email} (${f.role})`);
+    return { id: rows[0].id };
+  },
+  'PUT /api/users': async (q, b, ctx) => {
+    const id = q.get('id');
+    if (!isId(id)) return null;
+    const f = userFields(b);
+    // There must always be one active admin, and admins cannot lock themselves out.
+    if (+id === ctx.user.id && (f.role !== 'admin' || !f.active)) return { status: 409, error: 'used', message: 'selfLock' };
+    if ((f.role !== 'admin' || !f.active) && !(await activeAdmins(+id))) return { status: 409, error: 'used', message: 'lastAdmin' };
+    const { rowCount } = await db.query(`UPDATE users SET name = $2, email = $3, role = $4, active = $5, updated_at = now() WHERE id = $1`, [id, f.name, f.email, f.role, f.active]);
+    if (!rowCount) return null;
+    if (!f.active) await db.query('DELETE FROM sessions WHERE user_id = $1', [id]);
+    log(`${ctx.user.email} edited user ${f.email} (${f.role}${f.active ? '' : ', switched off'})`);
+    return { id: +id };
+  },
+  // A new password from the admin. The user is signed out everywhere.
+  'POST /api/users/password': async (q, b, ctx) => {
+    const id = q.get('id');
+    if (!isId(id)) return null;
+    checkNewPassword(b.password);
+    const { rows } = await db.query('UPDATE users SET password_hash = $2, password_changed_at = now() WHERE id = $1 RETURNING email', [id, await hashPassword(b.password)]);
+    if (!rows.length) return null;
+    await db.query('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [id, ctx.user.token_hash]);
+    log(`${ctx.user.email} set a new password for ${rows[0].email}`);
+    return { ok: true };
+  },
+
+  // ── light control and lamp settings (Node-RED sends them, see tab 2 "Website commands") ──
+  'GET /api/commands': async q => {
+    const id = q.get('device');
+    if (!isId(id)) return null;
+    return (await db.query(`SELECT c.id, c.action, c.params - 'registers' AS params, c.status, c.vendor_message, c.created_at, c.sent_at, c.finished_at,
+        u.name AS user_name FROM commands c LEFT JOIN users u ON u.id = c.user_id WHERE c.device_id = $1 ORDER BY c.id DESC LIMIT 20`, [id])).rows;
+  },
+  'POST /api/commands': async (q, b, ctx) => {
+    const id = b.device_id;
+    if (!Number.isInteger(id)) throw new BadRequest('device_id');
+    const dev = (await db.query('SELECT id, name, imei FROM devices WHERE id = $1 AND removed_at IS NULL', [id])).rows[0];
+    if (!dev) return null;
+    if (!dev.imei) return { status: 409, error: 'used', message: 'noImei' };
+    // One at a time: the lamp answers one command, then the next can go.
+    const busy = (await db.query("SELECT 1 FROM commands WHERE device_id = $1 AND status IN ('pending', 'sent') AND created_at > now() - interval '2 minutes'", [id])).rowCount;
+    if (busy) return { status: 409, error: 'used', message: 'cmdBusy' };
+    let params = {};
+    const hold = b.hold === true;
+    switch (b.action) {
+      case 'on': {
+        const level = b.brightness;
+        if (!Number.isInteger(level) || level < 10 || level > 100) throw new BadRequest('brightness');
+        params = { brightness: level, hold }; break;
+      }
+      case 'off': params = { hold }; break;
+      case 'auto': case 'refresh': case 'refresh_params': break;
+      case 'set_params': params = await newSettings(id, b.values); break;
+      default: throw new BadRequest('action');
+    }
+    const { rows } = await db.query('INSERT INTO commands (device_id, user_id, action, params) VALUES ($1, $2, $3, $4) RETURNING id', [id, ctx.user.id, b.action, params]);
+    log(`${ctx.user.email}: ${b.action} ${dev.name} ${JSON.stringify(params.changes || params)}`);
+    return { id: rows[0].id };
+  },
+  'GET /api/settings': async q => {
+    const id = q.get('device');
+    if (!isId(id)) return null;
+    const row = (await db.query('SELECT registers, read_at FROM device_settings WHERE device_id = $1', [id])).rows[0];
+    return { read_at: row?.read_at || null, fields: SETTINGS.map(f => ({ ...f, value: row ? fromRegister(f, row.registers[f.reg - 200]) : null })) };
+  },
+
+  // ── lights ──
+  'GET /api/devices': async () => ({ devices: (await db.query('SELECT * FROM device_status ORDER BY name')).rows }),
+  'GET /api/areas': async () => (await db.query('SELECT name FROM areas ORDER BY name')).rows.map(r => r.name),
+  'GET /api/history': async q => {
+    const sql = pick(HISTORY, q.get('unit')), id = q.get('id');
+    return sql && isId(id) ? (await db.query(sql, [id])).rows : null;
+  },
+  'GET /api/energy': async q => { const sql = pick(ENERGY, q.get('period')); return sql ? (await db.query(sql)).rows : null; },
+  'GET /api/alarms': async q => {
+    const imei = q.get('imei');
+    return /^\d{15}$/.test(imei || '') ? (await db.query('SELECT at, event, detail FROM alarm_events WHERE imei = $1 ORDER BY at DESC LIMIT 50', [imei])).rows : null;
+  },
+  'POST /api/devices': async (q, body) => {
+    const f = await lampFields(body);
+    const { rows } = await db.query(`INSERT INTO devices (${COLS.join(', ')}, edited_at) VALUES (${COLS.map((_, i) => '$' + (i + 1)).join(', ')}, now()) RETURNING id`, COLS.map(c => f[c]));
+    log(`added ${f.name}`);
+    return { id: rows[0].id };
+  },
+  'PUT /api/devices': async (q, body) => {
+    const id = q.get('id');
+    if (!isId(id)) return null;
+    const f = await lampFields(body);
+    const { rowCount } = await db.query(`UPDATE devices SET ${COLS.map((c, i) => `${c} = $${i + 2}`).join(', ')}, edited_at = now() WHERE id = $1 AND removed_at IS NULL`, [id, ...COLS.map(c => f[c])]);
+    if (rowCount) log(`edited ${f.name}`);
+    return rowCount ? { id: +id } : null;
+  },
+  // History is kept: the lamp is only hidden. Its serial or IMEI can be used again after clearing removed_at.
+  'DELETE /api/devices': async q => {
+    const id = q.get('id');
+    if (!isId(id)) return null;
+    const { rows } = await db.query('UPDATE devices SET removed_at = now(), edited_at = now() WHERE id = $1 AND removed_at IS NULL RETURNING name', [id]);
+    if (rows.length) log(`removed ${rows[0].name}`);
+    return rows.length ? { id: +id } : null;
+  },
+};
+
+// Database errors the person can fix in the form.
+const DB_MESSAGES = {
+  devices_serial_key: 'serialUsed', devices_imei_key: 'imeiUsed', devices_active_name: 'nameUsed', users_email_key: 'emailUsed',
+};
+
+// ─── HTTP ────────────────────────────────────────────────────────────────────
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png' };
+const FILES = new Map();
+
+async function readBody(req) {
+  let size = 0; const parts = [];
+  for await (const c of req) { size += c.length; if (size > 20000) throw new BadRequest('too large'); parts.push(c); }
+  try { return JSON.parse(Buffer.concat(parts).toString('utf8') || '{}'); } catch { throw new BadRequest('json'); }
+}
+
+const server = http.createServer(async (req, res) => {
+  const send = (status, body, type = 'application/json') => {
+    res.writeHead(status, { 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY', 'Content-Type': type + (type.startsWith('image/') ? '' : '; charset=utf-8'), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(body);
+  };
+  // Only the allowed host names: stops other websites from reading or changing the data through the browser.
+  if (!ALLOWED_HOSTS.includes(req.headers.host)) return send(403, '{"error":"not allowed from this address"}');
+  const url = new URL(req.url, 'http://localhost');
+  try {
+    const route = `${req.method} ${url.pathname}`;
+    if (Object.hasOwn(api, route)) {
+      let body;
+      if (req.method !== 'GET') {
+        // A change must come from this website's own page, as JSON.
+        const origin = req.headers.origin;
+        if (origin && !ALLOWED_HOSTS.includes(origin.replace(/^https?:\/\//, ''))) return send(403, '{"error":"wrong origin"}');
+        if (!/^application\/json\b/.test(req.headers['content-type'] || '')) return send(415, '{"error":"send JSON"}');
+        body = await readBody(req);
+      }
+      const ctx = { req, user: await sessionUser(req), cookie: null };
+      if (!PUBLIC.has(route) && !ctx.user) return send(401, '{"error":"signIn"}');
+      if (ADMIN.has(route) && ctx.user.role !== 'admin') return send(403, '{"error":"adminOnly"}');
+      if (OPERATOR.has(route) && !['admin', 'operator'].includes(ctx.user.role)) return send(403, '{"error":"operatorOnly"}');
+      const data = await api[route](url.searchParams, body, ctx);
+      if (ctx.cookie) res.setHeader('Set-Cookie', ctx.cookie);
+      if (data?.status) { const { status, ...rest } = data; return send(status, JSON.stringify(rest)); }
+      return data ? send(200, JSON.stringify(data)) : send(req.method === 'GET' ? 400 : 404, '{"error":"not found"}');
+    }
+    if (req.method !== 'GET') return send(405, '{"error":"method not allowed"}');
+    const file = FILES.get(url.pathname === '/' ? '/index.html' : url.pathname);
+    return file ? send(200, await fs.readFile(file), TYPES[path.extname(file)]) : send(404, '{"error":"not found"}');
+  } catch (e) {
+    if (e instanceof BadRequest) return send(400, JSON.stringify({ error: 'bad', field: e.message }));
+    if (DB_MESSAGES[e.constraint]) return send(409, JSON.stringify({ error: 'used', message: DB_MESSAGES[e.constraint] }));
+    if (/^(22|23)/.test(e.code || '')) return send(400, JSON.stringify({ error: 'bad', field: e.message }));
+    log('web:', e.message || e.code);
+    send(503, '{"error":"the database does not answer"}');
+  }
+});
+
+(async () => {
+  const dir = path.join(__dirname, 'public');
+  for (const f of await fs.readdir(dir)) FILES.set('/' + f, path.join(dir, f));
+  server.listen(+PORT, LISTEN, () => log(`Open http://localhost:${PORT}`));
+})();

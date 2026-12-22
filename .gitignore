@@ -1,0 +1,18 @@
+# Passwords and tokens
+.env
+mosquitto/config/passwd
+
+# Runtime data
+web/node_modules/
+backup/
+mosquitto/data/*
+mosquitto/log/*
+nodered/data/*
+!.gitkeep
+
+# Local only
+.claude/
+docker-compose.yml.bak
+
+# Documentation stays local (not on GitHub)
+*.md

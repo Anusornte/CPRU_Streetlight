@@ -1,0 +1,1890 @@
+[
+  {
+    "id": "tab_uplink",
+    "type": "tab",
+    "label": "1 Uplink",
+    "disabled": false,
+    "info": "Receives /solar/{IMEI}/pub and decodes it.\n\nTelemetry goes to Solar Data. Replies go to the Commands tab. Frames that fail the CRC check go to Errors.\nStorage (PostgreSQL) is connected to the first output of the decoder."
+  },
+  {
+    "id": "tab_downlink",
+    "type": "tab",
+    "label": "2 Commands",
+    "disabled": false,
+    "info": "Sends G7 register commands to ONE lamp and reports the result in 'Command result'.\n\nChange the lamp: double-click this tab > Environment Variables > LAMP_IMEI.\nLAMP_IMEI is empty in the new CPRU project: set it before pressing a button. LAMP_ADDRESS is 1 for the M12 controller tested so far. Set it to 2 only if just button 2 gets an answer.",
+    "env": [
+      {
+        "name": "LAMP_IMEI",
+        "value": "",
+        "type": "str"
+      },
+      {
+        "name": "LAMP_ADDRESS",
+        "value": "1",
+        "type": "num"
+      }
+    ]
+  },
+  {
+    "id": "tab_monitor",
+    "type": "tab",
+    "label": "3 Monitor",
+    "disabled": false,
+    "info": "Alerts when a lamp goes offline (no message for 65 min), comes back, or raises or clears a warning."
+  },
+  {
+    "id": "tab_test",
+    "type": "tab",
+    "label": "4 Offline tests",
+    "disabled": false,
+    "info": "Feeds sample packets into the decoder with IMEI 000000000000000. Nothing is sent to a lamp."
+  },
+  {
+    "id": "tab_legacy",
+    "type": "tab",
+    "label": "5 Legacy NJ + AC (disabled)",
+    "disabled": true,
+    "info": "Old command formats. Our lamp ignores NJ commands and only sends an empty ACK to AC commands. Kept for reference."
+  },
+  {
+    "id": "tab_storage",
+    "type": "tab",
+    "label": "6 Storage",
+    "disabled": false,
+    "info": "Saves every telemetry report in PostgreSQL (readings, via save_mqtt_reading) and every alert (alarm_events). Every 5 minutes it marks silent lamps offline and updates energy_daily. Setup: POSTGRES_SETUP.md.\n\nIf PostgreSQL is down, reports wait in memory (up to 10000) and are saved later. A Node-RED restart clears them.\nOffline test packets are not saved."
+  },
+  {
+    "id": "broker_mosquitto",
+    "type": "mqtt-broker",
+    "name": "Mosquitto (solar_net)",
+    "broker": "mosquitto",
+    "port": "1883",
+    "clientid": "nodered_solar",
+    "autoConnect": true,
+    "usetls": false,
+    "protocolVersion": "4",
+    "keepalive": "60",
+    "cleansession": true,
+    "autoUnsubscribe": true,
+    "birthTopic": "",
+    "birthQos": "0",
+    "birthRetain": false,
+    "birthPayload": "",
+    "birthMsg": {},
+    "closeTopic": "",
+    "closeQos": "0",
+    "closeRetain": false,
+    "closePayload": "",
+    "closeMsg": {},
+    "willTopic": "",
+    "willQos": "0",
+    "willRetain": false,
+    "willPayload": "",
+    "willMsg": {},
+    "sessionExpiry": ""
+  },
+  {
+    "id": "cmt_uplink",
+    "type": "comment",
+    "z": "tab_uplink",
+    "name": "Every message from every lamp: /solar/{IMEI}/pub",
+    "info": "",
+    "x": 230,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "mqtt_in_solar",
+    "type": "mqtt in",
+    "z": "tab_uplink",
+    "name": "รับ /solar/+/pub",
+    "topic": "/solar/+/pub",
+    "qos": "0",
+    "datatype": "buffer",
+    "broker": "broker_mosquitto",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 150,
+    "y": 160,
+    "wires": [
+      [
+        "fn_decode"
+      ]
+    ]
+  },
+  {
+    "id": "li_test",
+    "type": "link in",
+    "z": "tab_uplink",
+    "name": "from tests",
+    "links": [
+      "lo_test"
+    ],
+    "x": 195,
+    "y": 220,
+    "wires": [
+      [
+        "fn_decode"
+      ]
+    ]
+  },
+  {
+    "id": "fn_decode",
+    "type": "function",
+    "z": "tab_uplink",
+    "name": "decode",
+    "func": "// Decodes every message from /solar/{IMEI}/pub\n// Outputs: 1 telemetry | 2 command reply | 3 other protocol (AC, NJ, Monitor) | 4 error\n// Frame:     20210915_TTL.md   Registers: G7_20230414_EN.md\n\nconst match = /^\\/solar\\/(\\d{15})\\/pub$/.exec(msg.topic || \"\");\nif (!match) { return null; }               // not a lamp, e.g. the broker's /solar/health/pub ping\n\nconst imei = match[1];\nconst buf  = Buffer.isBuffer(msg.payload) ? msg.payload : Buffer.from(String(msg.payload));\nconst now  = Date.now();\n\nfunction hex(b)     { return b.toString(\"hex\").toUpperCase().replace(/..(?=.)/g, \"$& \"); }\nfunction pad2(n)    { return String(n).padStart(2, \"0\"); }\nfunction bcd(b)     { return (b >> 4) * 10 + (b & 0x0F); }\nfunction round(v, dp) { const f = Math.pow(10, dp); return Math.round(v * f) / f; }\nfunction crc16(b) {\n    let crc = 0xFFFF;\n    for (const x of b) {\n        crc ^= x;\n        for (let j = 0; j < 8; j++) { crc = (crc & 1) ? (crc >> 1) ^ 0xA001 : crc >> 1; }\n    }\n    return crc;\n}\n// Remember when each lamp was last heard from. Used by the Commands and Monitor tabs.\nfunction seen(at, telemetry) {\n    if (imei === \"000000000000000\") { return; }          // offline tests\n    const devices = global.get(\"devices\") || {};\n    const d = devices[imei] || {};\n    msg.previousSeen = d.lastSeen || null;\n    d.lastSeen = Math.max(d.lastSeen || 0, at);\n    if (telemetry) { d.telemetry = telemetry; }\n    devices[imei] = d;\n    global.set(\"devices\", devices);\n}\nfunction fail(reason) {\n    msg.kind = \"error\";\n    msg.payload = { imei, error: reason, length: buf.length, raw_hex: hex(buf) };\n    node.status({ fill:\"red\", shape:\"ring\", text:reason });\n    return [null, null, null, msg];\n}\n\nmsg.imei = imei;\n\n// ── Not a TI frame ──────────────────────────────────────────────────────────\nif (buf[0] !== 0x54 || buf[1] !== 0x49) {\n    const known = buf[0] === 0xAC || (buf[0] === 0x4E && buf[1] === 0x4A) ||\n                  (buf[0] === 0x55 && buf[1] === 0x70);\n    if (!known) { return fail(\"unknown start bytes\"); }\n    if (!msg.retain) { seen(now); }\n    msg.kind = \"other\";\n    node.status({ fill:\"yellow\", shape:\"dot\", text:\"other protocol, \" + buf.length + \" bytes\" });\n    return [null, null, msg, null];\n}\n\n// ── Short TI frame: the 4G module answered, with no controller data ─────────\nif (buf.length < 14) {\n    if (!msg.retain) { seen(now); }\n    msg.kind = \"module_ack\";\n    msg.payload = { imei, result: \"module answered without controller data\", raw_hex: hex(buf) };\n    node.status({ fill:\"yellow\", shape:\"dot\", text:\"module ack, \" + buf.length + \" bytes\" });\n    return [null, msg, null, null];\n}\n\n// ── TI frame: [0-8 header][9.. controller frame][CRC lo hi][signal] ─────────\nif (buf.length < 18) { return fail(\"frame too short\"); }\nconst crcOff = buf.length - 3;\nif (crc16(buf.subarray(9, crcOff)) !== buf.readUInt16LE(crcOff)) { return fail(\"CRC error\"); }\n\n// Time is BCD, China UTC+8. Thailand is one hour behind.\nconst utc = Date.UTC(2000 + bcd(buf[2]), bcd(buf[3]) - 1, bcd(buf[4]),\n                     bcd(buf[5]), bcd(buf[6]), bcd(buf[7])) - 8 * 3600000;\nconst th  = new Date(utc + 7 * 3600000);\nconst deviceTime = th.getUTCFullYear() + \"-\" + pad2(th.getUTCMonth() + 1) + \"-\" + pad2(th.getUTCDate()) +\n    \"T\" + pad2(th.getUTCHours()) + \":\" + pad2(th.getUTCMinutes()) + \":\" + pad2(th.getUTCSeconds()) + \"+07:00\";\n\nconst seenAt   = msg.retain ? Math.min(utc, now) : now;   // a retained message can be old\nconst address  = buf[12];\nconst funcCode = buf[13];\nconst signal   = buf[buf.length - 1];                     // probably CSQ 0-31 (unconfirmed)\n\n// ── Telemetry: function 0x04, registers 400-418 ─────────────────────────────\nif (funcCode === 0x04 && buf[14] === 38 && buf.length === 56) {\n    const reg = function (n) { return buf.readUInt16BE(15 + (n - 400) * 2); };\n\n    const pvV     = reg(400) * 24 / 4096;\n    const battV   = reg(401) * 24 / 4096;\n    const loadV   = reg(402) * 24 / 4096;\n    const loadA   = reg(403) * 4 / 4096;\n    const chargeA = reg(404) * 10 / 4096;\n    const tempC   = buf.readInt16BE(15 + 6 * 2) / 10;     // register 406\n\n    const loadW   = loadV * loadA;\n    const chargeW = battV * chargeA;\n    // Not in the packet. Calculated like the vendor dashboard (matches the 12 samples in 2596.md)\n    const pvW     = chargeW / 0.95;\n    const pvA     = pvV > 0 ? pvW / pvV : 0;\n    // Net battery flow: + charging, - discharging. The LED driver loses about 5 %\n    // (matches the vendor dashboard, 2026-12-20 with the LED on)\n    const battW   = chargeW - loadW / 0.95;\n    const battA   = battV > 0 ? battW / battV : 0;\n\n    const STATUS = [\"off\", \"standby\", \"charge standby\", \"MPPT charging\",\n        \"boost charging (CV)\", \"float charging (CV)\", \"driver standby\", \"LED driving\"];\n    const WARNINGS = [\"pv_voltage_high\", \"internal_over_voltage\", \"battery_voltage_high\",\n        \"battery_voltage_low\", \"no_battery\", \"led_current_limited\", \"setting_failed\",\n        \"over_voltage_charge_disabled\", \"reserved\", \"led_on_time_finished\",\n        \"internal_over_temperature\", \"output_fault\", \"battery_reversed\",\n        \"battery_voltage_abnormal\", \"parameter_setting_error\", \"pv_reversed\"];\n    const flags = reg(412);\n\n    msg.kind = \"telemetry\";\n    msg.measurement = \"solar_status\";\n    msg.payload = {\n        imei,\n        device_time:            deviceTime,\n        voltage_load_V:         round(loadV, 2),\n        current_load_A:         round(loadA, 3),\n        power_load_W:           round(loadW, 2),\n        voltage_solar_V:        round(pvV, 2),\n        current_solar_A:        round(pvA, 2),\n        power_solar_W:          round(pvW, 2),\n        voltage_battery_V:      round(battV, 2),\n        current_battery_A:      round(battA, 2),\n        power_battery_W:        round(battW, 2),\n        charge_Wh_today:        reg(409) * 65536 + reg(410),\n        discharge_Wh_today:     reg(407) * 65536 + reg(408),\n        equipment_temp_C:       tempC,\n        ambient_temp_C:         round(tempC - 3, 1),\n        controller_status_code: reg(411),\n        controller_status:      STATUS[reg(411)] || \"unknown\",\n        warning_flags:          flags,\n        warnings:               WARNINGS.filter(function (_, i) { return (flags >> i) & 1; }),\n        run_time_min:           reg(415),\n        signal,\n        raw_hex:                hex(buf)\n    };\n    seen(seenAt, msg.payload);\n    node.status({ fill: flags ? \"yellow\" : \"green\", shape:\"dot\",\n        text: deviceTime.slice(11, 16) + \"  pv \" + msg.payload.voltage_solar_V + \"V  bat \" +\n              msg.payload.voltage_battery_V + \"V  \" + msg.payload.controller_status });\n    return [msg, null, null, null];\n}\n\n// ── Replies to commands ─────────────────────────────────────────────────────\nseen(seenAt);\nconst reply = { imei, device_time: deviceTime, address };\nif (funcCode === 0x10 && buf.length === 21) {\n    msg.kind = \"write_ack\";\n    reply.result = \"write accepted\";\n    reply.first_register = buf.readUInt16BE(14);\n    reply.register_count = buf.readUInt16BE(16);\n} else if (funcCode === 0x04 && buf.length === 18 + buf[14]) {\n    msg.kind = \"registers\";\n    reply.result = \"read reply\";\n    reply.registers = [];\n    for (let i = 15; i + 1 < 15 + buf[14]; i += 2) { reply.registers.push(buf.readUInt16BE(i)); }\n} else if (funcCode & 0x80) {\n    msg.kind = \"refused\";\n    reply.result = \"command refused\";\n    reply.function_code = funcCode & 0x7F;\n    reply.exception_code = buf[14];\n} else {\n    msg.kind = \"unknown_frame\";\n    reply.result = \"unknown TI frame\";\n    reply.function_code = funcCode;\n}\nreply.raw_hex = hex(buf);\nmsg.payload = reply;\nnode.status({ fill:\"blue\", shape:\"dot\", text:reply.result });\nreturn [null, msg, null, null];",
+    "outputs": 4,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 360,
+    "y": 160,
+    "wires": [
+      [
+        "dbg_telemetry",
+        "lo_telemetry"
+      ],
+      [
+        "dbg_reply",
+        "lo_reply"
+      ],
+      [
+        "fn_decode_legacy",
+        "lo_reply"
+      ],
+      [
+        "dbg_error"
+      ]
+    ],
+    "outputLabels": [
+      "telemetry",
+      "command reply",
+      "other protocol",
+      "error"
+    ]
+  },
+  {
+    "id": "dbg_telemetry",
+    "type": "debug",
+    "z": "tab_uplink",
+    "name": "Solar Data",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 610,
+    "y": 80,
+    "wires": []
+  },
+  {
+    "id": "lo_telemetry",
+    "type": "link out",
+    "z": "tab_uplink",
+    "name": "telemetry",
+    "mode": "link",
+    "links": [
+      "li_cmd",
+      "li_monitor",
+      "li_store"
+    ],
+    "x": 565,
+    "y": 120,
+    "wires": []
+  },
+  {
+    "id": "dbg_reply",
+    "type": "debug",
+    "z": "tab_uplink",
+    "name": "Command reply (raw)",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 640,
+    "y": 160,
+    "wires": []
+  },
+  {
+    "id": "lo_reply",
+    "type": "link out",
+    "z": "tab_uplink",
+    "name": "replies",
+    "mode": "link",
+    "links": [
+      "li_cmd"
+    ],
+    "x": 565,
+    "y": 200,
+    "wires": []
+  },
+  {
+    "id": "fn_decode_legacy",
+    "type": "function",
+    "z": "tab_uplink",
+    "name": "decode AC / NJ / Monitor",
+    "func": "// ── helpers ────────────────────────────────────────────────────────────────\nfunction bcd(b) { return (b >> 4) * 10 + (b & 0x0F); }\nfunction crc16(buf, start, end) {\n    let crc = 0xFFFF;\n    for (let i = start; i < end; i++) {\n        crc ^= buf[i];\n        for (let j = 0; j < 8; j++) {\n            if (crc & 0x0001) { crc = (crc >> 1) ^ 0xA001; }\n            else               { crc >>= 1; }\n        }\n    }\n    return crc;\n}\nfunction hexStr(buf, max) {\n    return buf.slice(0, Math.min(buf.length, max || 64))\n        .toString('hex').toUpperCase().replace(/.{2}/g, '$& ').trim();\n}\nfunction pad2(n) { return String(n).padStart(2, \"0\"); }\n\nconst raw = msg.payload;\nconst buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);\n\n// ── AC protocol (solar controller response: AC xx len ... CA) ────────────\n// Response to 0xB4, 0xB0, 0xC2 etc.\nif (buf[0] === 0xAC && buf.length >= 4) {\n    msg.protocol = \"ac\";\n    msg.imei     = msg.topic.split(\"/\")[2];\n    msg.acCmd    = buf[1];                   // command byte\n    msg.acLen    = buf[2];                   // body length\n    msg.acBody   = buf.slice(3, 3 + buf[2]); // body\n    msg.acEnd    = buf[3 + buf[2]];          // should be 0xCA\n    msg.msgType  = msg.acCmd;\n    msg.cmdHex   = \"0x\" + msg.acCmd.toString(16).toUpperCase().padStart(2,\"0\");\n\n    // AC 20 = 0xB4 Response with full operation data\n    if (msg.acCmd === 0x20 && msg.acLen >= 23) {\n        var bd = msg.acBody;\n        var dayNight = bd[0] & 0xF0 ? \"night\" : \"day\";\n        var battType = bd[0] & 0x0F;\n        var swVer    = bd[1];\n        var batV     = ((bd[2]<<8) | bd[3]) / 100;     // V (uint16 BE /100)\n        var loadA    = ((bd[4]<<8) | bd[5]) / 10;      // A (uint16 BE /10)\n        var loadV    = bd[6];                           // V (1V units)\n        var pvV      = bd[7];                           // V (1V units)\n        var pvA      = bd[8] / 10;                      // A (/10)\n        var errFlags = bd[9];\n        var cumDischg = (bd[10]<<8) | bd[11];           // AH\n        var overfire  = bd[12];\n        var fullCount = bd[13];\n        var cumChg    = (bd[16]<<8) | bd[17];           // AH\n        var extTemp   = bd[21] - 100;                   // C (value+100, -40~87C)\n        var intTemp   = bd[22] - 100;                   // C (value+100, -40~87C)\n\n        // Derived power values\n        var loadW = Math.round((loadV * loadA) * 100) / 100;\n        var pvW   = Math.round((pvV * pvA) * 100) / 100;\n        var batA  = Math.round((loadA - pvA) * 1000) / 1000;\n        var batW  = Math.round((batV * batA) * 100) / 100;\n\n        msg.payload = {\n            \"== TIME ==\": {},\n            updateTime: new Date().toISOString(),\n            imei: msg.imei,\n            \"== LOAD ==\": {},\n            voltage_load_V: loadV,\n            current_load_A: loadA,\n            power_load_W: loadW,\n            \"== BATTERY ==\": {},\n            voltage_battery_V: batV,\n            current_battery_A: batA,\n            power_battery_W: batW,\n            \"== SOLAR ==\": {},\n            voltage_solar_V: pvV,\n            current_solar_A: pvA,\n            power_solar_W: pvW,\n            \"== TEMPERATURE ==\": {},\n            equipment_temperature_C: intTemp,\n            ambient_temperature_C: extTemp,\n            \"== STATUS ==\": {},\n            day_night: dayNight,\n            battery_type: battType,\n            sw_version: swVer,\n            error_flags: errFlags,\n            cumulative_discharge_AH: cumDischg,\n            cumulative_charge_AH: cumChg,\n            \"== DEBUG ==\": {},\n            raw_hex: buf.slice(0, Math.min(buf.length, 64)).toString(\"hex\").toUpperCase().replace(/.{2}/g,\"$& \").trim()\n        };\n        msg.measurement = \"solar_operation\";\n        node.status({ fill:\"green\", shape:\"dot\",\n            text:\"AC20: bat=\" + batV.toFixed(2) + \"V load=\" + loadV + \"V/\" + loadA + \"A ext=\" + extTemp + \"C int=\" + intTemp + \"C\" });\n    } else {\n        msg.payload = {\n            protocol: \"ac\",\n            cmd: msg.cmdHex,\n            body_len: msg.acLen,\n            body_hex: msg.acBody.toString(\"hex\").toUpperCase().replace(/.{2}/g,\"$& \").trim(),\n            raw_hex: buf.slice(0, Math.min(buf.length, 32)).toString(\"hex\").toUpperCase().replace(/.{2}/g,\"$& \").trim()\n        };\n    }\n    node.status({ fill:\"cyan\", shape:\"dot\",\n        text:\"AC cmd=\" + msg.cmdHex + \" len=\" + msg.acLen + \" total=\" + buf.length });\n    return msg;\n}\n\n// ── Text \"Monitor\" message (starts \"Up\" 0x55 0x70) ──────────────────────────\n// Capture human-readable summary — may contain load data, uptime, etc.\nif (buf[0] === 0x55 && buf[1] === 0x70) {\n    const txt = buf.toString('utf8').trim();\n    msg.payload = txt;\n    msg.monitorText = txt;\n    msg.protocol = \"monitor\";\n    msg.msgType  = -1;\n    msg.imei     = msg.topic.split(\"/\")[2];\n    // Regex extraction — calibrated for real Monitor text format 2026-06-27\n    // Format: \"Uptime:0-4-16-43 Charge:0 w. Bat:12.863V  Load:11.98V/0A/0W  Temp:39.7 PV:4.28V\"\n    var mx;\n    msg.monitor = {};\n    // Uptime: D-HH-MM-SS\n    if ((mx = txt.match(/Uptime:(\\d+)-(\\d+)-(\\d+)-(\\d+)/i)))\n        { msg.monitor.uptime_str = mx[0]; msg.monitor.uptime_days = parseInt(mx[1]); msg.monitor.uptime_h = parseInt(mx[2]); msg.monitor.uptime_m = parseInt(mx[3]); msg.monitor.uptime_s = parseInt(mx[4]); }\n    else if ((mx = txt.match(/Uptime:(\\d+)/i)))\n        { msg.monitor.uptime_sec = parseInt(mx[1]); }\n    // Bat:12.863V\n    if ((mx = txt.match(/Bat:([\\d.]+)V/i)))\n        { msg.monitor.bat_v = parseFloat(mx[1]); }\n    // PV:4.28V\n    if ((mx = txt.match(/PV:([\\d.]+)V/i)))\n        { msg.monitor.pv_v = parseFloat(mx[1]); }\n    // Load:11.98V/0A/0W  (combined)\n    if ((mx = txt.match(/Load:([\\d.]+)V\\/([\\d.]+)A\\/([\\d.]+)W/i)))\n        { msg.monitor.load_v = parseFloat(mx[1]); msg.monitor.load_a = parseFloat(mx[2]); msg.monitor.load_w = parseFloat(mx[3]); }\n    else {\n        if ((mx = txt.match(/Load:([\\d.]+)V/i)))  msg.monitor.load_v = parseFloat(mx[1]);\n        if ((mx = txt.match(/Load:[\\d.]+V\\/([\\d.]+)A/i))) msg.monitor.load_a = parseFloat(mx[1]);\n        if ((mx = txt.match(/Load:[\\d.]+\\/[\\d.]+A\\/([\\d.]+)W/i))) msg.monitor.load_w = parseFloat(mx[1]);\n    }\n    // Charge:0 w.\n    if ((mx = txt.match(/Charge:([\\d.]+)\\s*w/i)))\n        { msg.monitor.charge_w = parseFloat(mx[1]); }\n    // Discharge (if present)\n    if ((mx = txt.match(/Discharge:([\\d.]+)\\s*w/i)))\n        { msg.monitor.discharge_w = parseFloat(mx[1]); }\n    // Temp:39.7\n    if ((mx = txt.match(/Temp:([\\d.]+)/i)))\n        { msg.monitor.temp_c = parseFloat(mx[1]); }\n    // Build structured payload matching 12-field format\n    msg.payload = {\n        protocol: \"monitor\",\n        updateTime: new Date().toISOString(),\n        \"== MONITOR TEXT ==\": {},\n        raw_text: txt.length > 200 ? txt.slice(0,200)+\"...\" : txt,\n        \"== LOAD ==\": {},\n        voltage_load_V: msg.monitor.load_v || null,\n        current_load_A: msg.monitor.load_a || null,\n        power_load_W: msg.monitor.load_w || null,\n        \"== BATTERY ==\": {},\n        voltage_battery_V: msg.monitor.bat_v || null,\n        \"== SOLAR ==\": {},\n        voltage_solar_V: msg.monitor.pv_v || null,\n        power_solar_W: msg.monitor.charge_w || null,\n        \"== TEMPERATURE ==\": {},\n        equipment_temperature_C: msg.monitor.temp_c || null,\n        \"== UPTIME ==\": {},\n        uptime: msg.monitor.uptime_str || (msg.monitor.uptime_sec ? msg.monitor.uptime_sec + \"s\" : null)\n    };\n    node.status({ fill:\"blue\", shape:\"dot\", text:\"Monitor: \" + txt.slice(0, 50) });\n    return msg;\n}\n\n// ── NJ protocol packet (starts 4E 4A ... ends 58 52) ──────────────────────\n// Downlink responses: 0x0007 Lamp Status, 0xB4 Solar Op Data, 0x0001 Online, etc.\nif (buf[0] === 0x4E && buf[1] === 0x4A) {\n    msg.protocol = \"nj\";\n    msg.imei     = msg.topic.split(\"/\")[2];\n    msg.njLen    = buf.readUInt16BE(2);\n    msg.njEquip  = buf[4];\n    msg.njCmd    = buf.readUInt16BE(5);\n    msg.msgType  = msg.njCmd;                 // for switch routing\n    msg.njMsgId  = buf.readUInt16BE(7);\n    msg.njRssi   = buf[9];\n    msg.njMarks  = buf[10];                   // Bit0=hasIMEI, Bit1=hasTime\n    var bodyOff = 11;\n    if (msg.njMarks & 0x01) {                // Terminal ID (15 bytes ASCII)\n        msg.njImei = buf.slice(bodyOff, bodyOff + 15).toString(\"ascii\").replace(/\\0/g,\"\").trim();\n        bodyOff += 15;\n    }\n    if (msg.njMarks & 0x02) {                // BCD timestamp (6 bytes)\n        var b2 = function(n) { return (buf[bodyOff+n]>>4)*10 + (buf[bodyOff+n]&0x0F); };\n        var yr2 = 2000 + b2(0), mo2 = b2(1), dy2 = b2(2), hh2 = b2(3), mm2 = b2(4), ss2 = b2(5);\n        msg.njTime = yr2 + \"-\" + pad2(mo2) + \"-\" + pad2(dy2) + \"T\" +\n                     pad2(hh2) + \":\" + pad2(mm2) + \":\" + pad2(ss2) + \"+08:00\";\n        bodyOff += 6;\n    }\n    msg.njBodyOff = bodyOff;\n    msg.njBody    = buf.slice(bodyOff, msg.njLen - 4);  // minus CRC(2)+END(2)\n    msg.cmdHex    = \"0x\" + msg.njCmd.toString(16).toUpperCase().padStart(4,\"0\");\n    node.status({ fill:\"cyan\", shape:\"dot\",\n        text:\"NJ cmd=\" + msg.cmdHex + \" len=\" + msg.njLen });\n    return msg;\n}\nreturn null;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 650,
+    "y": 240,
+    "wires": [
+      [
+        "fn_parse_nj"
+      ]
+    ]
+  },
+  {
+    "id": "fn_parse_nj",
+    "type": "function",
+    "z": "tab_uplink",
+    "name": "parse_nj_response",
+    "func": "// Parse NJ protocol response packets (4E4A...5852 format)\n// Handles: 0x0007 Lamp Status, 0xB4 Solar Op Data, 0x0001 Online, 0x0008 Alarm, etc.\nvar buf = msg.njBody;\nif (!buf || !Buffer.isBuffer(buf)) {\n    // Not an NJ packet — pass through\n    return msg;\n}\nvar o = 0;  // body offset\n\n// ── cmd 0x0007: Lamp Status ────────────────────────────────────────────\nif (msg.njCmd === 0x0007) {\n    var serialNo    = buf.readUInt16BE(o);\n    var controlMode = buf[o + 2];          // 0=Auto, 1=Manual\n    var alarmFlag   = buf.readUInt16BE(o + 3);\n    // BCD time: YY MM DD HH mm SS\n    var bcd2 = function(n) { return (buf[o+5+n]>>4)*10 + (buf[o+5+n]&0x0F); };\n    var eqTime = \"20\" + String(bcd2(0)).padStart(2,\"0\") + \"-\" + String(bcd2(1)).padStart(2,\"0\") + \"-\" +\n        String(bcd2(2)).padStart(2,\"0\") + \"T\" + String(bcd2(3)).padStart(2,\"0\") + \":\" +\n        String(bcd2(4)).padStart(2,\"0\") + \":\" + String(bcd2(5)).padStart(2,\"0\") + \"+08:00\";\n    var runTime     = buf.readUInt32BE(o + 11);  // hours\n    var lightTime   = buf.readUInt32BE(o + 15);  // hours\n    var leakVolt    = buf.readUInt16BE(o + 19);  // V\n    var leakCurr    = buf.readUInt16BE(o + 21);  // mA\n    var waterStatus = buf[o + 23];\n    var branchCount = buf[o + 24];\n\n    var branches = [];\n    var bOff = o + 25;\n    for (var i = 0; i < branchCount && bOff + 13 <= buf.length; i++) {\n        branches.push({\n            branch_id:    buf[bOff],\n            switch_pos:   buf[bOff + 1],             // 0=off, 1-100=dim%\n            voltage:      buf.readUInt16BE(bOff + 2) / 10,   // V\n            current:      buf.readUInt16BE(bOff + 4) / 100,  // A\n            active_power: buf.readUInt16BE(bOff + 6),         // W\n            power_factor: buf[bOff + 8] / 100,\n            energy_kwh:   buf.readUInt32BE(bOff + 9) / 100,  // kWh\n        });\n        bOff += 13;\n    }\n\n    msg.payload = {\n        imei: msg.imei || msg.njImei,\n        device_time: eqTime,\n        control_mode: controlMode,\n        alarm_flag: alarmFlag,\n        run_time_h: runTime,\n        light_time_h: lightTime,\n        leakage_voltage_v: leakVolt,\n        leakage_current_ma: leakCurr,\n        water_immersion: waterStatus,\n        rssi: msg.njRssi,\n        branches: branches\n    };\n    msg.measurement = \"lamp_status\";\n    node.status({ fill:\"green\", shape:\"dot\", text:\"0x0007 Lamp Status: \" + branchCount + \" branch(es)\" });\n}\n\n// ── cmd 0x0008: Alarm Upload ───────────────────────────────────────────\nelse if (msg.njCmd === 0x0008) {\n    var alarmFlag = buf.readUInt16BE(o);\n    var ALARM_NAMES = [\n        \"capacitor_failure\", \"light_source_failure\", \"relay_fault\",\n        \"memory_chip_failure\", \"clock_chip_failure\", \"config_failure\",\n        \"leakage_alarm\", \"burglar_alarm\", \"water_immersion\",\n        \"overcurrent\", \"overpower\", \"low_power\", \"low_voltage\", \"wiring_error\"\n    ];\n    var activeAlarms = ALARM_NAMES.filter(function(_, i) { return (alarmFlag >> i) & 1; });\n    msg.payload = {\n        imei: msg.imei || msg.njImei,\n        device_time: msg.njTime,\n        alarm_flag: alarmFlag,\n        alarms: activeAlarms\n    };\n    msg.measurement = \"alarm_event\";\n    node.status({ fill:\"red\", shape:\"dot\", text:\"Alarm! \" + activeAlarms.join(\", \") });\n}\n\n// ── cmd 0x0001: Controller Online ──────────────────────────────────────\nelse if (msg.njCmd === 0x0001) {\n    var lat  = buf.readInt32BE(o)  / 1e6;\n    var lng  = buf.readInt32BE(o + 4) / 1e6;\n    var iccid = buf.slice(o + 8, o + 28).toString(\"ascii\").trim().replace(/\\0/g,\"\");\n    msg.payload = {\n        imei: msg.imei || msg.njImei,\n        device_time: msg.njTime,\n        event: \"online\",\n        latitude: lat,\n        longitude: lng,\n        iccid: iccid\n    };\n    msg.measurement = \"device_event\";\n    node.status({ fill:\"green\", shape:\"dot\", text:\"Online: \" + lat.toFixed(4) + \",\" + lng.toFixed(4) });\n}\n\n// ── cmd ???: 0xB4 Solar Operation Data Response ────────────────────────\n// Response code may be 0xB4 itself or a variant. Parse if body >= 24 bytes.\nelse if (msg.njCmd === 0x00B4 || (buf.length >= 24 && (msg.njCmd & 0xFF00) === 0xB400)) {\n    // Solar Operation Data Response (from 0xB4 Read Operation Data query)\n    // Body structure (offsets from NJ-iot401.md Solar Controller Protocol):\n    //  0: Day/Night (1B)  1: BattType (1B)  2: SW version (1B)\n    //  3-4: BatV (V/100, uint16 BE)    5-6: LoadCurr (A/100, uint16 BE)\n    //  7-8: LoadV (V/10, uint16 BE)    9-10: PV V (V/10, uint16 BE)\n    // 11-12: PV Curr (A/100, uint16 BE) 13-14: Error flags\n    // 15-18: Cumul. Discharge (kWh/100, uint32 BE)\n    // 19-22: Cumul. Charge (kWh/100, uint32 BE)\n    // 23-24: Ext Temp (C/10, uint16 BE)\n    // 25-26: Int Temp (C/10, uint16 BE)\n    if (buf.length >= 27) {\n        var dayNight     = buf[o];\n        var battType     = buf[o + 1];\n        var swVer        = buf[o + 2];\n        var batV_real    = buf.readUInt16BE(o + 3) / 100;   // V — REAL battery voltage!\n        var loadCurr     = buf.readUInt16BE(o + 5) / 100;   // A\n        var loadV        = buf.readUInt16BE(o + 7) / 10;    // V\n        var pvV_real     = buf.readUInt16BE(o + 9) / 10;    // V — REAL PV voltage!\n        var pvCurr       = buf.readUInt16BE(o + 11) / 100;  // A\n        var errFlags     = buf.readUInt16BE(o + 13);\n        var cumDischarge = buf.readUInt32BE(o + 15) / 100;  // kWh\n        var cumCharge    = buf.readUInt32BE(o + 19) / 100;  // kWh\n        var extTemp      = buf.readUInt16BE(o + 23) / 10;   // C — ambient!\n        var intTemp      = buf.readUInt16BE(o + 25) / 10;   // C — equipment!\n\n        // Calculate power\n        var loadW = Math.round((loadV * loadCurr) * 100) / 100;\n        var pvW_real   = Math.round((pvV_real * pvCurr) * 100) / 100;\n        var batW_real  = Math.round((batV_real * (loadCurr - pvCurr)) * 100) / 100;  // net battery power\n\n        msg.payload = {\n            \"== TIME ==\": {},\n            updateTime:              msg.njTime || \"\",\n            imei:                    msg.imei || msg.njImei,\n            \"== LOAD ==\": {},\n            voltage_load_V:          loadV,\n            current_load_A:          loadCurr,\n            power_load_W:            loadW,\n            \"== BATTERY ==\": {},\n            voltage_battery_V:       batV_real,\n            current_battery_A:       Math.round((loadCurr - pvCurr) * 1000) / 1000,\n            power_battery_W:         batW_real,\n            \"== SOLAR ==\": {},\n            voltage_solar_V:         pvV_real,\n            current_solar_A:         pvCurr,\n            power_solar_W:           pvW_real,\n            \"== TEMPERATURE ==\": {},\n            equipment_temperature_C: intTemp,\n            ambient_temperature_C:   extTemp,\n            \"== STATUS ==\": {},\n            day_night:               dayNight === 0 ? \"day\" : \"night\",\n            battery_type:            battType,\n            error_flags:             errFlags,\n            cumulative_discharge_kWh: cumDischarge,\n            cumulative_charge_kWh:   cumCharge,\n            \"== DEBUG ==\": {},\n            nj_cmd:                  \"0x\" + msg.njCmd.toString(16).toUpperCase(),\n            raw_hex:                 buf.slice(0, Math.min(buf.length, 64)).toString(\"hex\").toUpperCase().replace(/.{2}/g, \"$& \").trim()\n        };\n        msg.measurement = \"solar_operation\";\n        node.status({ fill:\"cyan\", shape:\"dot\",\n            text:\"0xB4 Solar: bat=\" + batV_real.toFixed(2) + \"V  pv=\" + pvV_real.toFixed(1) + \"V  load=\" + loadV.toFixed(1) + \"V/\" + loadCurr.toFixed(2) + \"A\" });\n    } else {\n        msg.payload = { nj_cmd: \"0x\" + msg.njCmd.toString(16), raw_hex: buf.toString(\"hex\"), warning: \"body too short for 0xB4\" };\n    }\n}\n\n// ── Other / unknown NJ command ─────────────────────────────────────────\nelse {\n    msg.payload = {\n        nj_cmd:    \"0x\" + msg.njCmd.toString(16).toUpperCase().padStart(4,\"0\"),\n        nj_equip:  \"0x\" + msg.njEquip.toString(16).toUpperCase(),\n        nj_rssi:   msg.njRssi,\n        nj_imei:   msg.njImei || \"\",\n        nj_time:   msg.njTime || \"\",\n        nj_body_hex: buf.toString(\"hex\").toUpperCase().replace(/.{2}/g, \"$& \").trim(),\n        nj_body_len: buf.length\n    };\n    node.status({ fill:\"yellow\", shape:\"dot\",\n        text:\"NJ \" + \"0x\" + msg.njCmd.toString(16).toUpperCase().padStart(4,\"0\") + \" len=\" + buf.length });\n}\n\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 870,
+    "y": 240,
+    "wires": [
+      [
+        "dbg_other"
+      ]
+    ]
+  },
+  {
+    "id": "dbg_other",
+    "type": "debug",
+    "z": "tab_uplink",
+    "name": "Other protocol",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 1060,
+    "y": 240,
+    "wires": []
+  },
+  {
+    "id": "dbg_error",
+    "type": "debug",
+    "z": "tab_uplink",
+    "name": "Errors",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 600,
+    "y": 300,
+    "wires": []
+  },
+  {
+    "id": "cmt_dl_g7",
+    "type": "comment",
+    "z": "tab_downlink",
+    "name": "Press 1 first. Use 4-7 only after a read works.",
+    "info": "Choose the lamp: double-click this tab > Environment Variables > LAMP_IMEI.\n\nWithout msg.hold = true, the controller goes back to its own schedule after 5 minutes.\n\nButtons 1-3, 8 and 9 only read. Buttons 4-7 control the lamp.\n\nCommand result shows one of:\nANSWERED - a read worked\nACCEPTED - the controller took the command, check the lamp by eye\nREFUSED - the controller said no\nMODULE ONLY - the 4G module answered but the controller did not\nNO REPLY - nothing in 30 seconds\nNOT SENT - the previous command is still waiting",
+    "x": 230,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "inj_g7_live",
+    "type": "inject",
+    "z": "tab_downlink",
+    "name": "1. Read live data",
+    "props": [
+      {
+        "p": "imei",
+        "v": "LAMP_IMEI",
+        "vt": "env"
+      },
+      {
+        "p": "address",
+        "v": "LAMP_ADDRESS",
+        "vt": "env"
+      },
+      {
+        "p": "g7",
+        "v": "read_live",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 190,
+    "y": 120,
+    "wires": [
+      [
+        "fn_build_g7"
+      ]
+    ]
+  },
+  {
+    "id": "inj_g7_live_addr2",
+    "type": "inject",
+    "z": "tab_downlink",
+    "name": "2. Read live data (address 2)",
+    "props": [
+      {
+        "p": "imei",
+        "v": "LAMP_IMEI",
+        "vt": "env"
+      },
+      {
+        "p": "g7",
+        "v": "read_live",
+        "vt": "str"
+      },
+      {
+        "p": "address",
+        "v": "2",
+        "vt": "num"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 190,
+    "y": 170,
+    "wires": [
+      [
+        "fn_build_g7"
+      ]
+    ]
+  },
+  {
+    "id": "inj_g7_lamp",
+    "type": "inject",
+    "z": "tab_downlink",
+    "name": "3. Read lamp registers",
+    "props": [
+      {
+        "p": "imei",
+        "v": "LAMP_IMEI",
+        "vt": "env"
+      },
+      {
+        "p": "address",
+        "v": "LAMP_ADDRESS",
+        "vt": "env"
+      },
+      {
+        "p": "g7",
+        "v": "read_lamp",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 190,
+    "y": 220,
+    "wires": [
+      [
+        "fn_build_g7"
+      ]
+    ]
+  },
+  {
+    "id": "inj_g7_on50",
+    "type": "inject",
+    "z": "tab_downlink",
+    "name": "4. Lamp ON 50% (5 min)",
+    "props": [
+      {
+        "p": "imei",
+        "v": "LAMP_IMEI",
+        "vt": "env"
+      },
+      {
+        "p": "address",
+        "v": "LAMP_ADDRESS",
+        "vt": "env"
+      },
+      {
+        "p": "g7",
+        "v": "on",
+        "vt": "str"
+      },
+      {
+        "p": "brightness",
+        "v": "50",
+        "vt": "num"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 190,
+    "y": 270,
+    "wires": [
+      [
+        "fn_build_g7"
+      ]
+    ]
+  },
+  {
+    "id": "inj_g7_on100",
+    "type": "inject",
+    "z": "tab_downlink",
+    "name": "5. Lamp ON 100% (5 min)",
+    "props": [
+      {
+        "p": "imei",
+        "v": "LAMP_IMEI",
+        "vt": "env"
+      },
+      {
+        "p": "address",
+        "v": "LAMP_ADDRESS",
+        "vt": "env"
+      },
+      {
+        "p": "g7",
+        "v": "on",
+        "vt": "str"
+      },
+      {
+        "p": "brightness",
+        "v": "100",
+        "vt": "num"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 190,
+    "y": 320,
+    "wires": [
+      [
+        "fn_build_g7"
+      ]
+    ]
+  },
+  {
+    "id": "inj_g7_off",
+    "type": "inject",
+    "z": "tab_downlink",
+    "name": "6. Lamp OFF (5 min)",
+    "props": [
+      {
+        "p": "imei",
+        "v": "LAMP_IMEI",
+        "vt": "env"
+      },
+      {
+        "p": "address",
+        "v": "LAMP_ADDRESS",
+        "vt": "env"
+      },
+      {
+        "p": "g7",
+        "v": "off",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 190,
+    "y": 370,
+    "wires": [
+      [
+        "fn_build_g7"
+      ]
+    ]
+  },
+  {
+    "id": "inj_g7_auto",
+    "type": "inject",
+    "z": "tab_downlink",
+    "name": "7. Back to auto",
+    "props": [
+      {
+        "p": "imei",
+        "v": "LAMP_IMEI",
+        "vt": "env"
+      },
+      {
+        "p": "address",
+        "v": "LAMP_ADDRESS",
+        "vt": "env"
+      },
+      {
+        "p": "g7",
+        "v": "auto",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 190,
+    "y": 420,
+    "wires": [
+      [
+        "fn_build_g7"
+      ]
+    ]
+  },
+  {
+    "id": "inj_g7_settings",
+    "type": "inject",
+    "z": "tab_downlink",
+    "name": "8. Read all settings",
+    "props": [
+      {
+        "p": "imei",
+        "v": "LAMP_IMEI",
+        "vt": "env"
+      },
+      {
+        "p": "address",
+        "v": "LAMP_ADDRESS",
+        "vt": "env"
+      },
+      {
+        "p": "g7",
+        "v": "read_settings",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 190,
+    "y": 470,
+    "wires": [
+      [
+        "fn_build_g7"
+      ]
+    ]
+  },
+  {
+    "id": "inj_g7_model",
+    "type": "inject",
+    "z": "tab_downlink",
+    "name": "9. Read controller model",
+    "props": [
+      {
+        "p": "imei",
+        "v": "LAMP_IMEI",
+        "vt": "env"
+      },
+      {
+        "p": "address",
+        "v": "LAMP_ADDRESS",
+        "vt": "env"
+      },
+      {
+        "p": "g7",
+        "v": "read_model",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 190,
+    "y": 520,
+    "wires": [
+      [
+        "fn_build_g7"
+      ]
+    ]
+  },
+  {
+    "id": "fn_build_g7",
+    "type": "function",
+    "z": "tab_downlink",
+    "name": "build G7 command",
+    "func": "// G7 register commands (registers: G7_20230414_EN.md, frame: 20210915_TTL.md)\n// Read  0x04: AA 00 00 ad 04 | start(2) | count(2) | CRC lo hi\n// Write 0x10: AA 00 00 ad 10 | start(2) | count(2) | bytes(1) | data | CRC lo hi\n// The controller supports only these two function codes.\n// Confirmed on a real lamp 2026-12-20: both reads, ON 50%, OFF and back to auto.\n//\n// msg.imei        15 digits (required)\n// msg.g7          \"read_live\" | \"read_lamp\" | \"read_settings\" | \"read_model\" | \"on\" | \"off\" | \"auto\" | \"write_settings\"\n// msg.registers   32 values for registers 200-231, for \"write_settings\" (from the website, read first)\n// msg.dbId        commands.id when the command came from the website\n// msg.brightness  1-100, for \"on\" (default 100)\n// msg.hold        true = cloud mode, stays until changed. Otherwise the controller\n//                 goes back to its own schedule after 5 minutes.\n// msg.address     last address byte: 1 (default, what our lamp sends) or\n//                 2 (what the examples in 20210915_TTL.md use)\nfunction crc16(buf) {\n    let crc = 0xFFFF;\n    for (const b of buf) {\n        crc ^= b;\n        for (let j = 0; j < 8; j++) {\n            crc = (crc & 1) ? (crc >> 1) ^ 0xA001 : crc >> 1;\n        }\n    }\n    return crc;\n}\nfunction u16(v) { return [(v >> 8) & 0xFF, v & 0xFF]; }\nfunction reject(reason) {\n    node.status({ fill:\"red\", shape:\"ring\", text:reason });\n    node.error(\"G7 command not sent: \" + reason, msg);\n    return null;\n}\n\nconst imei = String(msg.imei || \"\");\nif (!/^\\d{15}$/.test(imei)) { return reject(\"imei must be 15 digits\"); }\n\nconst address = msg.address === undefined ? 1 : Number(msg.address);\nif (address !== 1 && address !== 2) { return reject(\"address must be 1 or 2\"); }\n\nconst READ = 0x04, WRITE = 0x10;\nfunction readRegs(start, count) { return [READ, ...u16(start), ...u16(count)]; }\nfunction writeRegs(start, values) {\n    return [WRITE, ...u16(start), ...u16(values.length), values.length * 2, ...values.flatMap(u16)];\n}\n\n// Registers 236, 237, 238 must always be written together in one command\nfunction writeLamp(mode, onOff, brightness) {\n    return writeRegs(236, [mode, onOff, brightness]);\n}\nconst mode = msg.hold === true ? 1 : 0;\n\nlet pdu, label;\nswitch (msg.g7) {\ncase \"read_live\":                                   // same block as the telemetry\n    pdu = readRegs(400, 19);\n    label = \"read 400-418\";\n    break;\ncase \"read_lamp\":\n    pdu = readRegs(236, 3);\n    label = \"read 236-238\";\n    break;\ncase \"read_settings\":                               // stops before 232, the device password\n    pdu = readRegs(200, 32);\n    label = \"read settings 200-231\";\n    break;\ncase \"read_model\":\n    pdu = readRegs(500, 5);\n    label = \"read model 500-504\";\n    break;\ncase \"on\": {\n    const level = msg.brightness === undefined ? 100 : msg.brightness;\n    if (!Number.isInteger(level) || level < 1 || level > 100) {\n        return reject(\"brightness must be 1-100\");\n    }\n    pdu = writeLamp(mode, 1, level);\n    label = \"ON \" + level + \"%\" + (mode ? \" hold\" : \" 5 min\");\n    break;\n}\ncase \"off\":\n    pdu = writeLamp(mode, 2, 0);\n    label = \"OFF\" + (mode ? \" hold\" : \" 5 min\");\n    break;\ncase \"auto\":\n    pdu = writeLamp(0, 0, 0);\n    label = \"back to auto\";\n    break;\ncase \"write_settings\": {                            // NOT yet tried on a real lamp\n    const regs = msg.registers;\n    if (!Array.isArray(regs) || regs.length !== 32 || !regs.every(function (v) { return Number.isInteger(v) && v >= 0 && v <= 65535; })) {\n        return reject(\"write_settings needs 32 register values\");\n    }\n    pdu = writeRegs(200, regs);\n    label = \"write settings 200-231\";\n    break;\n}\ndefault:\n    return reject(\"unknown g7 command\");\n}\n\nconst body = Buffer.from([0xAA, 0x00, 0x00, address, ...pdu]);\nconst crc  = crc16(body);\nmsg.payload = Buffer.concat([body, Buffer.from([crc & 0xFF, crc >> 8])]);  // CRC low byte first\nmsg.topic   = \"/solar/\" + imei + \"/sub\";\nmsg.command = { name:label, g7:msg.g7, address, dbId:msg.dbId,       // for \"send and wait\"\n                expect: msg.g7 === \"write_settings\" ? [200, 32] : [236, 3],\n                registers: msg.g7 === \"write_settings\" ? msg.registers : undefined };\nmsg.retain  = false;   // a retained command would run again on every reconnect\nnode.status({ fill:\"blue\", shape:\"dot\", text:label + \" (address \" + address + \")\" });\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 460,
+    "y": 270,
+    "wires": [
+      [
+        "fn_track"
+      ]
+    ]
+  },
+  {
+    "id": "li_cmd",
+    "type": "link in",
+    "z": "tab_downlink",
+    "name": "from lamps",
+    "links": [
+      "lo_telemetry",
+      "lo_reply"
+    ],
+    "x": 425,
+    "y": 350,
+    "wires": [
+      [
+        "fn_track"
+      ]
+    ]
+  },
+  {
+    "id": "fn_track",
+    "type": "function",
+    "z": "tab_downlink",
+    "name": "send and wait for reply",
+    "func": "// Sends one command at a time to each lamp and reports what happened.\n// Output 1: packet to send.  Output 2: the result, in plain words.\nconst WAIT_MS = 30000;\nconst OFFLINE_MS = 65 * 60000;             // two missed 30-minute reports\nconst pending = context.get(\"pending\") || {};\ncontext.set(\"pending\", pending);\n\nfunction lastSeen(imei) {\n    const d = (global.get(\"devices\") || {})[imei];\n    return d && d.lastSeen ? d.lastSeen : null;\n}\nfunction result(imei, p, outcome, detail, extra) {\n    const ok = outcome === \"ANSWERED\" || outcome === \"ACCEPTED\";\n    node.status({ fill: ok ? \"green\" : \"red\", shape:\"dot\", text:outcome + \": \" + p.name });\n    return { topic:\"command/\" + imei, imei, payload:Object.assign({\n        outcome, command:p.name, imei, address:p.address, detail, dbId:p.dbId,\n        seconds: p.sentAt ? Math.round((Date.now() - p.sentAt) / 100) / 10 : null,\n        sent_hex: p.hex }, extra) };\n}\nfunction finish(imei, outcome, detail, extra) {\n    const p = pending[imei];\n    clearTimeout(p.timer);\n    delete pending[imei];\n    return [null, result(imei, p, outcome, detail, extra)];\n}\n\n// ── A new command from the builder ──────────────────────────────────────────\nif (msg.command) {\n    const imei = msg.imei;\n    const p = { name:msg.command.name, g7:msg.command.g7, address:msg.command.address,\n                dbId:msg.command.dbId, expect:msg.command.expect, registers:msg.command.registers,\n                hex:msg.payload.toString(\"hex\").toUpperCase().replace(/..(?=.)/g, \"$& \") };\n    if (pending[imei]) {\n        return [null, result(imei, p, \"NOT SENT\", \"still waiting for: \" + pending[imei].name)];\n    }\n    p.sentAt = Date.now();\n    p.timer = setTimeout(function () {\n        delete pending[imei];\n        const seen = lastSeen(imei);\n        let outcome = \"NO REPLY\", detail;\n        if (p.moduleAnswered) {\n            outcome = \"MODULE ONLY\";\n            detail = \"the 4G module answered, but no controller data came back\";\n        } else if (!seen) {\n            detail = \"nothing received from this lamp since Node-RED started, it may be offline\";\n        } else if (Date.now() - seen > OFFLINE_MS) {\n            detail = \"the lamp looks offline, last message \" + Math.round((Date.now() - seen) / 60000) + \" min ago\";\n        } else {\n            detail = \"the lamp was heard \" + Math.round((Date.now() - seen) / 60000) +\n                     \" min ago but did not answer at address \" + p.address;\n        }\n        node.send([null, result(imei, p, outcome, detail)]);\n    }, WAIT_MS);\n    pending[imei] = p;\n    node.status({ fill:\"blue\", shape:\"ring\", text:\"waiting: \" + p.name });\n    return [msg, null];\n}\n\n// ── Something arrived from a lamp ───────────────────────────────────────────\nconst imei = msg.imei;\nconst p = pending[imei];\nif (!p || msg.retain) { return null; }\nconst isWrite = !p.g7.startsWith(\"read_\");\nconst r = msg.payload;\n\nif (msg.kind === \"telemetry\" && p.g7 === \"read_live\") {\n    const gap = msg.previousSeen ? Date.now() - msg.previousSeen : null;\n    const maybeScheduled = gap === null || gap > 25 * 60000;\n    return finish(imei, \"ANSWERED\", maybeScheduled\n        ? \"data arrived, but it could be the normal 30-minute report. Press the button again to be sure\"\n        : \"live data works\", { telemetry:r });\n}\nif (msg.kind === \"registers\" && p.g7 === \"read_lamp\" && r.registers.length === 3) {\n    return finish(imei, \"ANSWERED\", \"lamp registers 236-238\", {\n        cloud_mode: r.registers[0], manual_switch: r.registers[1], brightness: r.registers[2] });\n}\nif (msg.kind === \"registers\" && p.g7 === \"read_settings\" && r.registers.length === 32) {\n    const v = function (n) { return r.registers[n - 200]; };\n    const settings = {\n        battery_type: [\"lead-acid\", \"lithium\"][v(200)] || \"unknown (\" + v(200) + \")\",\n        boost_voltage_V: v(201) / 100, float_voltage_V: v(202) / 100,\n        low_voltage_cutoff_V: v(203) / 100, recovery_voltage_V: v(204) / 100,\n        temperature_compensation: v(205) / 100,\n        eco_mode: v(206), power_saving_V: v(207) / 100, super_saving_V: v(208) / 100,\n        dusk_threshold_V: v(209) / 10, led_current_mA: v(210),\n        output_mode: [\"normal\", \"motion sensor\"][v(211)] || \"unknown (\" + v(211) + \")\"\n    };\n    for (let i = 0; i < 5; i++) {\n        const a = 212 + i * 3;\n        settings[\"period_\" + (i + 1)] = v(a) / 100 + \" h, motion \" + v(a + 1) + \"%, nobody \" + v(a + 2) + \"%\";\n    }\n    settings.motion_hold_s = v(227) / 100;\n    settings.morning_light = (v(228) ? \"on\" : \"off\") + \", \" + v(229) / 100 + \" h, motion \" +\n                             v(230) + \"%, nobody \" + v(231) + \"%\";\n    return finish(imei, \"ANSWERED\", \"settings stored in the lamp\", { settings, raw_200_231:r.registers });\n}\nif (msg.kind === \"registers\" && p.g7 === \"read_model\" && r.registers.length === 5) {\n    const m = r.registers;\n    return finish(imei, \"ANSWERED\", \"controller information\", {\n        model: [\"M12\", \"P12\", \"M6\", \"P3\", \"M3\"][m[4]] || \"unknown (\" + m[4] + \")\",\n        firmware: m[0], protocol_version: m[1], production_year: m[2], production_month_day: m[3] });\n}\nconst expect = p.expect || [236, 3];\nif (msg.kind === \"write_ack\" && isWrite && r.first_register === expect[0] && r.register_count === expect[1]) {\n    return finish(imei, \"ACCEPTED\", expect[0] === 200 ? \"the controller accepted the new settings\"\n        : \"the controller accepted the command. Check the lamp by eye\", p.registers ? { registers:p.registers } : undefined);\n}\nif (msg.kind === \"refused\" && r.function_code === (isWrite ? 0x10 : 0x04)) {\n    return finish(imei, \"REFUSED\", \"the controller refused the command\", { exception_code:r.exception_code });\n}\nif (msg.kind === \"module_ack\" || msg.kind === \"other\") { p.moduleAnswered = true; }   // keep waiting\nreturn null;",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "const pending = context.get(\"pending\") || {};\nObject.keys(pending).forEach(function (imei) { clearTimeout(pending[imei].timer); });\ncontext.set(\"pending\", {});",
+    "libs": [],
+    "x": 680,
+    "y": 270,
+    "wires": [
+      [
+        "mqtt_out_ctrl",
+        "dbg_ctrl_sent"
+      ],
+      [
+        "dbg_result",
+        "fn_web_result"
+      ]
+    ],
+    "outputLabels": [
+      "packet",
+      "result"
+    ]
+  },
+  {
+    "id": "mqtt_out_ctrl",
+    "type": "mqtt out",
+    "z": "tab_downlink",
+    "name": "ส่ง /solar/{IMEI}/sub",
+    "topic": "",
+    "qos": "0",
+    "retain": false,
+    "respTopic": "",
+    "contentType": "",
+    "userProps": "",
+    "correl": "",
+    "expiry": "",
+    "broker": "broker_mosquitto",
+    "x": 930,
+    "y": 220,
+    "wires": []
+  },
+  {
+    "id": "dbg_ctrl_sent",
+    "type": "debug",
+    "z": "tab_downlink",
+    "name": "Packet sent",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 910,
+    "y": 270,
+    "wires": []
+  },
+  {
+    "id": "dbg_result",
+    "type": "debug",
+    "z": "tab_downlink",
+    "name": "Command result",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 920,
+    "y": 330,
+    "wires": []
+  },
+  {
+    "id": "cmt_web_cmd",
+    "type": "comment",
+    "z": "tab_downlink",
+    "name": "Website commands (commands table in PostgreSQL)",
+    "info": "The website writes a row in `commands`. **web commands** sends it through *build G7 command* and **save command result** writes the answer back. Roles that may send: admin and operator.",
+    "x": 250,
+    "y": 580,
+    "wires": []
+  },
+  {
+    "id": "inj_web_cmd",
+    "type": "inject",
+    "z": "tab_downlink",
+    "name": "every 3 s",
+    "props": [],
+    "repeat": "3",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "10",
+    "topic": "",
+    "x": 170,
+    "y": 630,
+    "wires": [
+      [
+        "fn_web_queue"
+      ]
+    ]
+  },
+  {
+    "id": "fn_web_queue",
+    "type": "function",
+    "z": "tab_downlink",
+    "name": "web commands",
+    "func": "// Website commands: every 3 s takes new rows from the commands table and sends them\n// through \"build G7 command\". The result goes back to the table in \"save command result\".\n// One command per lamp at a time. Rows nobody finished within 2 minutes are marked failed.\nconst pool = context.get(\"pool\");\nif (!pool || context.get(\"busy\")) { return null; }\ncontext.set(\"busy\", true);\nconst G7 = { on:\"on\", off:\"off\", auto:\"auto\", refresh:\"read_live\", refresh_params:\"read_settings\", set_params:\"write_settings\" };\ntry {\n    await pool.query(`UPDATE commands SET status = 'failed', finished_at = now(),\n            vendor_message = CASE WHEN status = 'pending' THEN 'not sent within 2 minutes' ELSE 'no result within 2 minutes' END\n        WHERE status IN ('pending', 'sent') AND coalesce(sent_at, created_at) < now() - interval '2 minutes'`);\n    const { rows } = await pool.query(`UPDATE commands c SET status = 'sent', sent_at = now() FROM devices d\n        WHERE d.id = c.device_id AND c.id IN (\n            SELECT min(id) FROM commands WHERE status = 'pending'\n              AND device_id NOT IN (SELECT device_id FROM commands WHERE status = 'sent')\n            GROUP BY device_id)\n        RETURNING c.id, c.action, c.params, d.imei, d.name`);\n    for (const c of rows) {\n        const g7 = G7[c.action];\n        if (!g7 || !/^\\d{15}$/.test(c.imei || \"\")) {\n            await pool.query(\"UPDATE commands SET status = 'failed', finished_at = now(), vendor_message = $2 WHERE id = $1\",\n                [c.id, g7 ? \"the lamp has no IMEI\" : \"unknown action \" + c.action]);\n            continue;\n        }\n        const p = c.params || {};\n        node.send({ dbId: c.id, imei: c.imei, address: Number(env.get(\"LAMP_ADDRESS\") || 1), g7,\n                    brightness: p.brightness, hold: p.hold === true, registers: p.registers });\n    }\n    node.status({ fill:\"green\", shape:\"dot\", text: rows.length ? \"sent \" + rows.length + \" at \" + new Date().toLocaleTimeString(\"en-GB\") : \"waiting\" });\n} catch (e) {\n    node.status({ fill:\"red\", shape:\"ring\", text:\"database: \" + e.message });\n} finally {\n    context.set(\"busy\", false);\n}\nreturn null;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "// One connection pool for this node. Login comes from the PG* variables in docker-compose.yml.\nif (!env.get(\"PGPASSWORD\")) {\n    node.status({ fill:\"grey\", shape:\"ring\", text:\"PostgreSQL not set up\" });\n    return;\n}\nconst pool = new pg.Pool({\n    host: env.get(\"PGHOST\") || \"postgres\", port: Number(env.get(\"PGPORT\") || 5432),\n    database: env.get(\"PGDATABASE\") || \"solar\", user: env.get(\"PGUSER\") || \"solar_app\",\n    password: env.get(\"PGPASSWORD\"), max: 2, connectionTimeoutMillis: 5000\n});\npool.on(\"error\", function (e) { node.warn(\"database: \" + e.message); });   // an idle connection was lost\ncontext.set(\"pool\", pool);\n",
+    "finalize": "const pool = context.get(\"pool\");\ncontext.set(\"pool\", undefined);\nif (pool) { pool.end().catch(function () {}); }\n",
+    "libs": [
+      {
+        "var": "pg",
+        "module": "pg"
+      }
+    ],
+    "x": 350,
+    "y": 630,
+    "wires": [
+      [
+        "fn_build_g7"
+      ]
+    ]
+  },
+  {
+    "id": "fn_web_result",
+    "type": "function",
+    "z": "tab_downlink",
+    "name": "save command result",
+    "func": "// Writes the result of a website command (msg.payload.dbId) back to the commands table.\n// Settings read from a lamp, or written and accepted, are kept in device_settings.\nconst r = msg.payload;\nconst pool = context.get(\"pool\");\nif (!r || !r.dbId || !pool) { return null; }\nconst ok = r.outcome === \"ANSWERED\" || r.outcome === \"ACCEPTED\";\nconst status = ok ? \"confirmed\" : (r.outcome === \"NO REPLY\" || r.outcome === \"MODULE ONLY\") ? \"not_confirmed\" : \"failed\";\nconst result = Object.assign({}, r);\ndelete result.dbId;\ntry {\n    await pool.query(\"UPDATE commands SET status = $2, vendor_message = $3, result = $4, finished_at = now() WHERE id = $1\",\n        [r.dbId, status, r.detail || r.outcome, result]);\n    const regs = r.raw_200_231 || (r.outcome === \"ACCEPTED\" ? r.registers : null);\n    if (Array.isArray(regs) && regs.length === 32) {\n        await pool.query(`INSERT INTO device_settings (device_id, registers, read_at)\n            SELECT id, $2, now() FROM devices WHERE imei = $1 AND removed_at IS NULL\n            ON CONFLICT (device_id) DO UPDATE SET registers = EXCLUDED.registers, read_at = now()`, [r.imei, regs]);\n    }\n    node.status({ fill: ok ? \"green\" : \"yellow\", shape:\"dot\", text:\"#\" + r.dbId + \" \" + status });\n} catch (e) {\n    node.status({ fill:\"red\", shape:\"ring\", text:\"database: \" + e.message });\n}\nreturn null;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "// One connection pool for this node. Login comes from the PG* variables in docker-compose.yml.\nif (!env.get(\"PGPASSWORD\")) {\n    node.status({ fill:\"grey\", shape:\"ring\", text:\"PostgreSQL not set up\" });\n    return;\n}\nconst pool = new pg.Pool({\n    host: env.get(\"PGHOST\") || \"postgres\", port: Number(env.get(\"PGPORT\") || 5432),\n    database: env.get(\"PGDATABASE\") || \"solar\", user: env.get(\"PGUSER\") || \"solar_app\",\n    password: env.get(\"PGPASSWORD\"), max: 2, connectionTimeoutMillis: 5000\n});\npool.on(\"error\", function (e) { node.warn(\"database: \" + e.message); });   // an idle connection was lost\ncontext.set(\"pool\", pool);\n",
+    "finalize": "const pool = context.get(\"pool\");\ncontext.set(\"pool\", undefined);\nif (pool) { pool.end().catch(function () {}); }\n",
+    "libs": [
+      {
+        "var": "pg",
+        "module": "pg"
+      }
+    ],
+    "x": 940,
+    "y": 390,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "cmt_monitor",
+    "type": "comment",
+    "z": "tab_monitor",
+    "name": "Only changes are reported",
+    "info": "",
+    "x": 150,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "li_monitor",
+    "type": "link in",
+    "z": "tab_monitor",
+    "name": "telemetry",
+    "links": [
+      "lo_telemetry"
+    ],
+    "x": 195,
+    "y": 120,
+    "wires": [
+      [
+        "fn_monitor"
+      ]
+    ]
+  },
+  {
+    "id": "inj_check",
+    "type": "inject",
+    "z": "tab_monitor",
+    "name": "Check every 5 min",
+    "props": [
+      {
+        "p": "monitor",
+        "v": "check",
+        "vt": "str"
+      }
+    ],
+    "repeat": "300",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 180,
+    "y": 180,
+    "wires": [
+      [
+        "fn_monitor"
+      ]
+    ]
+  },
+  {
+    "id": "inj_list",
+    "type": "inject",
+    "z": "tab_monitor",
+    "name": "Show all lamps",
+    "props": [
+      {
+        "p": "monitor",
+        "v": "list",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 170,
+    "y": 240,
+    "wires": [
+      [
+        "fn_monitor"
+      ]
+    ]
+  },
+  {
+    "id": "fn_monitor",
+    "type": "function",
+    "z": "tab_monitor",
+    "name": "monitor",
+    "func": "// Reports only changes: warning raised or cleared, lamp offline or back online.\n// Output 1: alert.  Output 2: device list (button).\n// Inputs: telemetry from the Uplink tab | msg.monitor = \"check\" | \"list\"\nconst OFFLINE_MS = 65 * 60000;             // two missed 30-minute reports\nconst NAMES = {                            // add new lamps here, e.g. \"IMEI\": \"name\",\n};\nconst devices = global.get(\"devices\") || {};\nconst state   = context.get(\"state\") || {};\ncontext.set(\"state\", state);\n\nfunction name(imei) { return NAMES[imei] || imei; }\nfunction alert(imei, event, detail) {\n    return { topic:\"alert/\" + imei, imei, measurement:\"alarm_event\",\n             payload:{ event, name:name(imei), imei, detail, time:new Date().toISOString() } };\n}\nfunction minutes(d) { return Math.round((Date.now() - d.lastSeen) / 60000); }\nfunction isOffline(d) { return Date.now() - d.lastSeen > OFFLINE_MS; }\n\nif (msg.monitor === \"list\") {\n    const all = Array.from(new Set(Object.keys(NAMES).concat(Object.keys(devices)))).sort();\n    return [null, { payload: all.map(function (imei) {\n        const d = devices[imei], t = d && d.telemetry;\n        if (!d) { return { name:name(imei), imei, state:\"not heard since Node-RED started\" }; }\n        return { name:name(imei), imei, state: isOffline(d) ? \"OFFLINE\" : \"online\",\n                 last_seen_min:minutes(d), battery_V: t ? t.voltage_battery_V : null,\n                 status: t ? t.controller_status : null, warnings: t ? t.warnings : null };\n    }) }];\n}\n\nconst alerts = [];\nconst check = msg.monitor === \"check\" ? Object.keys(devices) : [msg.imei];\ncheck.forEach(function (imei) {\n    const d = devices[imei];\n    if (!d) { return; }\n    const s = state[imei] || (state[imei] = { offline:false, warnings:[] });\n    const off = isOffline(d);\n    if (off && !s.offline) { alerts.push(alert(imei, \"offline\", \"no message for \" + minutes(d) + \" min\")); }\n    if (!off && s.offline) { alerts.push(alert(imei, \"online\", \"reporting again\")); }\n    s.offline = off;\n    if (msg.kind === \"telemetry\") {\n        const w = msg.payload.warnings;\n        w.filter(function (x) { return !s.warnings.includes(x); })\n            .forEach(function (x) { alerts.push(alert(imei, \"warning\", x)); });\n        s.warnings.filter(function (x) { return !w.includes(x); })\n            .forEach(function (x) { alerts.push(alert(imei, \"cleared\", x)); });\n        s.warnings = w.slice();\n    }\n});\n\nconst ids = Object.keys(devices);\nconst offline = ids.filter(function (i) { return isOffline(devices[i]); }).length;\nnode.status({ fill: offline ? \"red\" : \"green\", shape:\"dot\",\n    text:(ids.length - offline) + \" online, \" + offline + \" offline\" });\nreturn [alerts, null];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 400,
+    "y": 180,
+    "wires": [
+      [
+        "dbg_alert",
+        "lo_alert"
+      ],
+      [
+        "dbg_list"
+      ]
+    ],
+    "outputLabels": [
+      "alert",
+      "list"
+    ]
+  },
+  {
+    "id": "dbg_alert",
+    "type": "debug",
+    "z": "tab_monitor",
+    "name": "Alert",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 590,
+    "y": 150,
+    "wires": []
+  },
+  {
+    "id": "dbg_list",
+    "type": "debug",
+    "z": "tab_monitor",
+    "name": "Lamp list",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 600,
+    "y": 220,
+    "wires": []
+  },
+  {
+    "id": "lo_alert",
+    "type": "link out",
+    "z": "tab_monitor",
+    "name": "alerts",
+    "mode": "link",
+    "links": [
+      "li_store"
+    ],
+    "x": 565,
+    "y": 100,
+    "wires": []
+  },
+  {
+    "id": "cmt_test",
+    "type": "comment",
+    "z": "tab_test",
+    "name": "Results appear in Solar Data and Errors",
+    "info": "Charging: bat 13.52 V, 5.06 A, 68.44 W | pv 16.72 V, 4.31 A, 72.04 W | 42.6 C | MPPT charging\nStandby: bat 14.23 V, pv 21.39 V, 0 A | 50.7 C | charge standby\nBroken: CRC error\nLED on: load 43.72 V, 1.33 A, 58.15 W | bat 13.14 V, -4.66 A, -61.22 W | LED driving",
+    "x": 190,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "inj_test_charging",
+    "type": "inject",
+    "z": "tab_test",
+    "name": "Charging 09:35",
+    "props": [
+      {
+        "p": "test",
+        "v": "charging",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 160,
+    "y": 120,
+    "wires": [
+      [
+        "fn_test"
+      ]
+    ]
+  },
+  {
+    "id": "inj_test_standby",
+    "type": "inject",
+    "z": "tab_test",
+    "name": "Standby 13:35",
+    "props": [
+      {
+        "p": "test",
+        "v": "standby",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 160,
+    "y": 170,
+    "wires": [
+      [
+        "fn_test"
+      ]
+    ]
+  },
+  {
+    "id": "inj_test_broken",
+    "type": "inject",
+    "z": "tab_test",
+    "name": "Broken packet",
+    "props": [
+      {
+        "p": "test",
+        "v": "broken",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 160,
+    "y": 220,
+    "wires": [
+      [
+        "fn_test"
+      ]
+    ]
+  },
+  {
+    "id": "inj_test_ledon",
+    "type": "inject",
+    "z": "tab_test",
+    "name": "LED on 15:35",
+    "props": [
+      {
+        "p": "test",
+        "v": "ledon",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "x": 160,
+    "y": 270,
+    "wires": [
+      [
+        "fn_test"
+      ]
+    ]
+  },
+  {
+    "id": "fn_test",
+    "type": "function",
+    "z": "tab_test",
+    "name": "sample packet",
+    "func": "// Offline tests with a made-up IMEI, so the real lamp's status is not touched.\nconst PACKETS = {\n    // Real packets from 2596.md, 2026-06-26\n    charging: \"54 49 26 06 26 10 35 14 12 AA 00 00 01 04 26 0B 26 09 04 00 00 00 00 08 19 00 FA 01 AA 00 00 00 D2 00 00 00 26 00 03 00 00 36 00 36 00 04 97 00 00 00 00 00 00 67 3D 0F\",\n    standby:  \"54 49 26 06 26 14 35 14 12 AA 00 00 01 04 26 0E 43 09 7C 00 00 00 00 00 00 00 FA 01 FB 00 00 00 D2 00 00 00 F9 00 02 00 00 36 00 36 00 05 88 00 00 00 00 00 00 53 E6 11\",\n    // Real packet, 2026-12-20 15:35, LED on with the solar panel disconnected\n    ledon:    \"54 49 26 12 20 16 35 20 12 AA 00 00 01 04 26 01 96 08 C2 1D 26 05 52 00 00 00 FA 01 C4 00 00 00 09 00 00 00 07 00 07 00 00 36 00 36 00 00 51 00 00 00 00 00 00 96 02 1F\"\n};\nconst buf = Buffer.from(PACKETS[msg.test === \"broken\" ? \"charging\" : msg.test].replace(/ /g, \"\"), \"hex\");\nif (msg.test === \"broken\") { buf[18] ^= 0x01; }       // must give \"CRC error\"\nreturn { topic:\"/solar/000000000000000/pub\", payload:buf };",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 380,
+    "y": 170,
+    "wires": [
+      [
+        "lo_test"
+      ]
+    ]
+  },
+  {
+    "id": "lo_test",
+    "type": "link out",
+    "z": "tab_test",
+    "name": "to decoder",
+    "mode": "link",
+    "links": [
+      "li_test"
+    ],
+    "x": 535,
+    "y": 170,
+    "wires": []
+  },
+  {
+    "id": "cmt_downlink_hdr",
+    "type": "comment",
+    "z": "tab_legacy",
+    "name": "Downlink: NJ protocol  4E4A + CRC16/MODBUS + 5852  |  ตั้ง IMEI ใน inject node ก่อนส่ง",
+    "info": "",
+    "x": 500,
+    "y": 40,
+    "wires": []
+  },
+  {
+    "id": "cmt_dl_query",
+    "type": "comment",
+    "z": "tab_legacy",
+    "name": "── Query ─────────────────────────────────────────────────────────────────",
+    "info": "",
+    "x": 500,
+    "y": 100,
+    "wires": []
+  },
+  {
+    "id": "inj_query_lamp",
+    "type": "inject",
+    "z": "tab_legacy",
+    "name": "Query Lamp Status  0x8007",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "imei",
+        "v": "000000000000000",
+        "vt": "str"
+      },
+      {
+        "p": "msgId",
+        "v": "1",
+        "vt": "num"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 140,
+    "wires": [
+      [
+        "fn_build_0x8007"
+      ]
+    ]
+  },
+  {
+    "id": "fn_build_0x8007",
+    "type": "function",
+    "z": "tab_legacy",
+    "name": "build 0x8007  Query Lamp",
+    "func": "function crc16(buf, start, end) {\n    let crc = 0xFFFF;\n    for (let i = start; i < end; i++) {\n        crc ^= buf[i];\n        for (let j = 0; j < 8; j++) {\n            if (crc & 0x0001) { crc = (crc >> 1) ^ 0xA001; }\n            else               { crc >>= 1; }\n        }\n    }\n    return crc;\n}\nfunction bcd(n) { return (Math.floor(n/10) << 4) | (n % 10); }\nfunction buildPacket(cmd, msgId, imei, body) {\n    const now       = new Date();\n    const imeiBytes = Buffer.from(imei.padEnd(15, '\\0').slice(0, 15), 'ascii');\n    const tsBytes   = Buffer.from([\n        bcd(now.getFullYear()-2000), bcd(now.getMonth()+1), bcd(now.getDate()),\n        bcd(now.getHours()),         bcd(now.getMinutes()),  bcd(now.getSeconds())\n    ]);\n    const hdr = Buffer.concat([\n        Buffer.from([0x2F, (cmd>>8)&0xFF, cmd&0xFF,\n                     (msgId>>8)&0xFF, msgId&0xFF, 0x00, 0x03]),\n        imeiBytes, tsBytes\n    ]);\n    const content = Buffer.concat([hdr, body]);\n    const total   = 2 + 2 + content.length + 2 + 2;\n    const pkt     = Buffer.alloc(total);\n    pkt[0]=0x4E; pkt[1]=0x4A;\n    pkt.writeUInt16BE(total, 2);\n    content.copy(pkt, 4);\n    const crcVal = crc16(pkt, 0, 4 + content.length);\n    pkt.writeUInt16LE(crcVal, 4 + content.length);\n    pkt[total-2]=0x58; pkt[total-1]=0x52;\n    return pkt;\n}\nconst imei  = msg.imei  || \"000000000000000\";\nconst msgId = msg.msgId || 1;\nmsg.payload = buildPacket(0x8007, msgId, imei, Buffer.alloc(0));\nmsg.topic   = \"/solar/\" + imei + \"/sub\";\nnode.status({ fill:\"blue\", shape:\"dot\", text:\"0x8007 sent\" });\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 140,
+    "wires": [
+      [
+        "mqtt_out_legacy",
+        "dbg_legacy"
+      ]
+    ]
+  },
+  {
+    "id": "cmt_dl_ctrl",
+    "type": "comment",
+    "z": "tab_legacy",
+    "name": "── Control Lamp ──────────────────────────────────────────────────────────",
+    "info": "",
+    "x": 500,
+    "y": 220,
+    "wires": []
+  },
+  {
+    "id": "inj_lamp_on",
+    "type": "inject",
+    "z": "tab_legacy",
+    "name": "Lamp ON 100%  0x8100",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "imei",
+        "v": "000000000000000",
+        "vt": "str"
+      },
+      {
+        "p": "lampNo",
+        "v": "1",
+        "vt": "num"
+      },
+      {
+        "p": "switchPos",
+        "v": "100",
+        "vt": "num"
+      },
+      {
+        "p": "msgId",
+        "v": "2",
+        "vt": "num"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 260,
+    "wires": [
+      [
+        "fn_build_0x8100"
+      ]
+    ]
+  },
+  {
+    "id": "inj_lamp_off",
+    "type": "inject",
+    "z": "tab_legacy",
+    "name": "Lamp OFF  0x8100",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "imei",
+        "v": "000000000000000",
+        "vt": "str"
+      },
+      {
+        "p": "lampNo",
+        "v": "1",
+        "vt": "num"
+      },
+      {
+        "p": "switchPos",
+        "v": "0",
+        "vt": "num"
+      },
+      {
+        "p": "msgId",
+        "v": "3",
+        "vt": "num"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 360,
+    "wires": [
+      [
+        "fn_build_0x8100"
+      ]
+    ]
+  },
+  {
+    "id": "fn_build_0x8100",
+    "type": "function",
+    "z": "tab_legacy",
+    "name": "build 0x8100  Control Lamp",
+    "func": "function crc16(buf, start, end) {\n    let crc = 0xFFFF;\n    for (let i = start; i < end; i++) {\n        crc ^= buf[i];\n        for (let j = 0; j < 8; j++) {\n            if (crc & 0x0001) { crc = (crc >> 1) ^ 0xA001; }\n            else               { crc >>= 1; }\n        }\n    }\n    return crc;\n}\nfunction bcd(n) { return (Math.floor(n/10) << 4) | (n % 10); }\nfunction buildPacket(cmd, msgId, imei, body) {\n    const now       = new Date();\n    const imeiBytes = Buffer.from(imei.padEnd(15, '\\0').slice(0, 15), 'ascii');\n    const tsBytes   = Buffer.from([\n        bcd(now.getFullYear()-2000), bcd(now.getMonth()+1), bcd(now.getDate()),\n        bcd(now.getHours()),         bcd(now.getMinutes()),  bcd(now.getSeconds())\n    ]);\n    const hdr = Buffer.concat([\n        Buffer.from([0x2F, (cmd>>8)&0xFF, cmd&0xFF,\n                     (msgId>>8)&0xFF, msgId&0xFF, 0x00, 0x03]),\n        imeiBytes, tsBytes\n    ]);\n    const content = Buffer.concat([hdr, body]);\n    const total   = 2 + 2 + content.length + 2 + 2;\n    const pkt     = Buffer.alloc(total);\n    pkt[0]=0x4E; pkt[1]=0x4A;\n    pkt.writeUInt16BE(total, 2);\n    content.copy(pkt, 4);\n    const crcVal = crc16(pkt, 0, 4 + content.length);\n    pkt.writeUInt16LE(crcVal, 4 + content.length);\n    pkt[total-2]=0x58; pkt[total-1]=0x52;\n    return pkt;\n}\nconst imei      = msg.imei      || \"000000000000000\";\nconst lampNo    = msg.lampNo    !== undefined ? msg.lampNo    : 1;\nconst switchPos = msg.switchPos !== undefined ? msg.switchPos : 100;\nconst msgId     = msg.msgId     || 1;\nconst body      = Buffer.from([0x01, lampNo & 0xFF, switchPos & 0xFF]);\nmsg.payload = buildPacket(0x8100, msgId, imei, body);\nmsg.topic   = \"/solar/\" + imei + \"/sub\";\nnode.status({ fill: switchPos > 0 ? \"green\" : \"grey\", shape:\"dot\",\n    text:\"0x8100 lamp=\" + lampNo + \" pos=\" + switchPos + \"%\" });\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 300,
+    "wires": [
+      [
+        "mqtt_out_legacy",
+        "dbg_legacy"
+      ]
+    ]
+  },
+  {
+    "id": "cmt_dl_time",
+    "type": "comment",
+    "z": "tab_legacy",
+    "name": "── System Time ───────────────────────────────────────────────────────────",
+    "info": "",
+    "x": 500,
+    "y": 440,
+    "wires": []
+  },
+  {
+    "id": "inj_set_time",
+    "type": "inject",
+    "z": "tab_legacy",
+    "name": "Set System Time  0x8106",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "imei",
+        "v": "000000000000000",
+        "vt": "str"
+      },
+      {
+        "p": "msgId",
+        "v": "4",
+        "vt": "num"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 480,
+    "wires": [
+      [
+        "fn_build_0x8106"
+      ]
+    ]
+  },
+  {
+    "id": "fn_build_0x8106",
+    "type": "function",
+    "z": "tab_legacy",
+    "name": "build 0x8106  Set Time",
+    "func": "function crc16(buf, start, end) {\n    let crc = 0xFFFF;\n    for (let i = start; i < end; i++) {\n        crc ^= buf[i];\n        for (let j = 0; j < 8; j++) {\n            if (crc & 0x0001) { crc = (crc >> 1) ^ 0xA001; }\n            else               { crc >>= 1; }\n        }\n    }\n    return crc;\n}\nfunction bcd(n) { return (Math.floor(n/10) << 4) | (n % 10); }\nfunction buildPacket(cmd, msgId, imei, body) {\n    const now       = new Date();\n    const imeiBytes = Buffer.from(imei.padEnd(15, '\\0').slice(0, 15), 'ascii');\n    const tsBytes   = Buffer.from([\n        bcd(now.getFullYear()-2000), bcd(now.getMonth()+1), bcd(now.getDate()),\n        bcd(now.getHours()),         bcd(now.getMinutes()),  bcd(now.getSeconds())\n    ]);\n    const hdr = Buffer.concat([\n        Buffer.from([0x2F, (cmd>>8)&0xFF, cmd&0xFF,\n                     (msgId>>8)&0xFF, msgId&0xFF, 0x00, 0x03]),\n        imeiBytes, tsBytes\n    ]);\n    const content = Buffer.concat([hdr, body]);\n    const total   = 2 + 2 + content.length + 2 + 2;\n    const pkt     = Buffer.alloc(total);\n    pkt[0]=0x4E; pkt[1]=0x4A;\n    pkt.writeUInt16BE(total, 2);\n    content.copy(pkt, 4);\n    const crcVal = crc16(pkt, 0, 4 + content.length);\n    pkt.writeUInt16LE(crcVal, 4 + content.length);\n    pkt[total-2]=0x58; pkt[total-1]=0x52;\n    return pkt;\n}\nconst imei  = msg.imei  || \"000000000000000\";\nconst msgId = msg.msgId || 1;\nconst now   = new Date();\nconst body  = Buffer.from([\n    bcd(now.getFullYear()-2000), bcd(now.getMonth()+1), bcd(now.getDate()),\n    bcd(now.getHours()),         bcd(now.getMinutes()),  bcd(now.getSeconds())\n]);\nmsg.payload = buildPacket(0x8106, msgId, imei, body);\nmsg.topic   = \"/solar/\" + imei + \"/sub\";\nnode.status({ fill:\"blue\", shape:\"dot\",\n    text:\"0x8106 sync \" + now.toLocaleTimeString('th-TH') });\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 480,
+    "wires": [
+      [
+        "mqtt_out_legacy",
+        "dbg_legacy"
+      ]
+    ]
+  },
+  {
+    "id": "cmt_dl_solar",
+    "type": "comment",
+    "z": "tab_legacy",
+    "name": "── Solar Controller ──────────────────────────────────────────────────────",
+    "info": "",
+    "x": 500,
+    "y": 560,
+    "wires": []
+  },
+  {
+    "id": "inj_query_solar",
+    "type": "inject",
+    "z": "tab_legacy",
+    "name": "Query Solar Data  0xB4",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "imei",
+        "v": "000000000000000",
+        "vt": "str"
+      },
+      {
+        "p": "msgId",
+        "v": "10",
+        "vt": "num"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 600,
+    "wires": [
+      [
+        "fn_build_0xB4"
+      ]
+    ]
+  },
+  {
+    "id": "fn_build_0xB4",
+    "type": "function",
+    "z": "tab_legacy",
+    "name": "build 0xB4  Solar Query",
+    "func": "// Solar controller uses AC...CA format (same as 0xC2), NOT NJ 4E4A format!\n// 0xB4 = Read Operation Data\n// Format: AC B4 [body_len 1B] [body] CA\n\nconst imei  = msg.imei  || \"000000000000000\";\nconst msgId = msg.msgId || 10;\n\n// Try with empty body first (read query)\nconst body = Buffer.alloc(0);\nconst pkt  = Buffer.alloc(4 + body.length);\npkt[0] = 0xAC;\npkt[1] = 0xB4;\npkt[2] = body.length;\nbody.copy(pkt, 3);\npkt[pkt.length - 1] = 0xCA;\n\nmsg.payload = pkt;\nmsg.topic   = \"/solar/\" + imei + \"/sub\";\nnode.status({ fill:\"cyan\", shape:\"dot\", text:\"0xB4 AC format sent (len=\" + pkt.length + \")\" });\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 600,
+    "wires": [
+      [
+        "mqtt_out_legacy",
+        "dbg_legacy"
+      ]
+    ]
+  },
+  {
+    "id": "cmt_dl_lamp_ac",
+    "type": "comment",
+    "z": "tab_legacy",
+    "name": "── Lamp Query (AC format) ──────────────────────────────────────────",
+    "info": "",
+    "x": 500,
+    "y": 680,
+    "wires": []
+  },
+  {
+    "id": "inj_query_lamp_ac",
+    "type": "inject",
+    "z": "tab_legacy",
+    "name": "AC: Query Lamp  0x8007",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "imei",
+        "v": "000000000000000",
+        "vt": "str"
+      },
+      {
+        "p": "msgId",
+        "v": "20",
+        "vt": "num"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 720,
+    "wires": [
+      [
+        "fn_build_0x8007_ac"
+      ]
+    ]
+  },
+  {
+    "id": "fn_build_0x8007_ac",
+    "type": "function",
+    "z": "tab_legacy",
+    "name": "build AC 0x8007 Lamp",
+    "func": "// Attempt lamp query using AC...CA format (like 0xB4)\n// Try 2 variants: AC 07 [len] [body] CA  and  AC 80 07 [len] [body] CA\nconst imei = msg.imei || \"000000000000000\";\n\n// Variant A: single byte cmd = 0x07 (low byte of 0x8007)\nconst body = Buffer.alloc(0);\nconst pkt = Buffer.alloc(4 + body.length);\npkt[0] = 0xAC;\npkt[1] = 0x07;     // try low byte of 0x8007\npkt[2] = body.length;\nbody.copy(pkt, 3);\npkt[pkt.length - 1] = 0xCA;\n\nmsg.payload = pkt;\nmsg.topic = \"/solar/\" + imei + \"/sub\";\nnode.status({ fill:\"cyan\", shape:\"dot\", text:\"AC 07 query sent\" });\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 720,
+    "wires": [
+      [
+        "mqtt_out_legacy",
+        "dbg_legacy"
+      ]
+    ]
+  },
+  {
+    "id": "inj_query_lamp_ac2",
+    "type": "inject",
+    "z": "tab_legacy",
+    "name": "AC: Query Lamp 80 07",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "imei",
+        "v": "000000000000000",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 780,
+    "wires": [
+      [
+        "fn_build_0x8007_ac2"
+      ]
+    ]
+  },
+  {
+    "id": "fn_build_0x8007_ac2",
+    "type": "function",
+    "z": "tab_legacy",
+    "name": "build AC 80 07 Lamp",
+    "func": "// Variant B: two-byte cmd = 0x80 0x07\nconst imei = msg.imei || \"000000000000000\";\n\nconst body = Buffer.alloc(0);\nconst pkt = Buffer.alloc(5 + body.length);\npkt[0] = 0xAC;\npkt[1] = 0x80;\npkt[2] = 0x07;\npkt[3] = body.length;\nbody.copy(pkt, 4);\npkt[pkt.length - 1] = 0xCA;\n\nmsg.payload = pkt;\nmsg.topic = \"/solar/\" + imei + \"/sub\";\nnode.status({ fill:\"cyan\", shape:\"dot\", text:\"AC 80 07 query sent\" });\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 780,
+    "wires": [
+      [
+        "mqtt_out_legacy",
+        "dbg_legacy"
+      ]
+    ]
+  },
+  {
+    "id": "inj_ac_ac_12",
+    "type": "inject",
+    "z": "tab_legacy",
+    "name": "AC: Telemetry? 0x12",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "imei",
+        "v": "000000000000000",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 840,
+    "wires": [
+      [
+        "fn_ac_ac_12"
+      ]
+    ]
+  },
+  {
+    "id": "fn_ac_ac_12",
+    "type": "function",
+    "z": "tab_legacy",
+    "name": "build AC 12",
+    "func": "const imei=msg.imei||'000000000000000';const pkt=Buffer.from([0xAC,0x12,0x00,0xCA]);msg.payload=pkt;msg.topic='/solar/'+imei+'/sub';node.status({fill:'cyan',shape:'dot',text:'AC 12 sent'});return msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 840,
+    "wires": [
+      [
+        "mqtt_out_legacy",
+        "dbg_legacy"
+      ]
+    ]
+  },
+  {
+    "id": "inj_ac_ac_b0",
+    "type": "inject",
+    "z": "tab_legacy",
+    "name": "AC: Read Params 0xB0",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "imei",
+        "v": "000000000000000",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 900,
+    "wires": [
+      [
+        "fn_ac_ac_b0"
+      ]
+    ]
+  },
+  {
+    "id": "fn_ac_ac_b0",
+    "type": "function",
+    "z": "tab_legacy",
+    "name": "build AC B0",
+    "func": "const imei=msg.imei||'000000000000000';const pkt=Buffer.from([0xAC,0xB0,0x00,0xCA]);msg.payload=pkt;msg.topic='/solar/'+imei+'/sub';node.status({fill:'cyan',shape:'dot',text:'AC B0 sent'});return msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 900,
+    "wires": [
+      [
+        "mqtt_out_legacy",
+        "dbg_legacy"
+      ]
+    ]
+  },
+  {
+    "id": "inj_ac_ac_00",
+    "type": "inject",
+    "z": "tab_legacy",
+    "name": "AC: Ping? 0x00",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "imei",
+        "v": "000000000000000",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 960,
+    "wires": [
+      [
+        "fn_ac_ac_00"
+      ]
+    ]
+  },
+  {
+    "id": "fn_ac_ac_00",
+    "type": "function",
+    "z": "tab_legacy",
+    "name": "build AC 00",
+    "func": "const imei=msg.imei||'000000000000000';const pkt=Buffer.from([0xAC,0x00,0x00,0xCA]);msg.payload=pkt;msg.topic='/solar/'+imei+'/sub';node.status({fill:'cyan',shape:'dot',text:'AC 00 sent'});return msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 960,
+    "wires": [
+      [
+        "mqtt_out_legacy",
+        "dbg_legacy"
+      ]
+    ]
+  },
+  {
+    "id": "inj_ac_ac_01",
+    "type": "inject",
+    "z": "tab_legacy",
+    "name": "AC: Status? 0x01",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "imei",
+        "v": "000000000000000",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 1020,
+    "wires": [
+      [
+        "fn_ac_ac_01"
+      ]
+    ]
+  },
+  {
+    "id": "fn_ac_ac_01",
+    "type": "function",
+    "z": "tab_legacy",
+    "name": "build AC 01",
+    "func": "const imei=msg.imei||'000000000000000';const pkt=Buffer.from([0xAC,0x01,0x00,0xCA]);msg.payload=pkt;msg.topic='/solar/'+imei+'/sub';node.status({fill:'cyan',shape:'dot',text:'AC 01 sent'});return msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 1020,
+    "wires": [
+      [
+        "mqtt_out_legacy",
+        "dbg_legacy"
+      ]
+    ]
+  },
+  {
+    "id": "mqtt_out_legacy",
+    "type": "mqtt out",
+    "z": "tab_legacy",
+    "name": "ส่ง /solar/{IMEI}/sub",
+    "topic": "",
+    "qos": "0",
+    "retain": false,
+    "respTopic": "",
+    "contentType": "",
+    "userProps": "",
+    "correl": "",
+    "expiry": "",
+    "broker": "broker_mosquitto",
+    "x": 780,
+    "y": 300,
+    "wires": []
+  },
+  {
+    "id": "dbg_legacy",
+    "type": "debug",
+    "z": "tab_legacy",
+    "name": "Packet Sent (hex)",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "true",
+    "targetType": "full",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 780,
+    "y": 480,
+    "wires": []
+  },
+  {
+    "id": "cmt_store",
+    "type": "comment",
+    "z": "tab_storage",
+    "name": "Telemetry and alerts to PostgreSQL",
+    "info": "",
+    "x": 190,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "li_store",
+    "type": "link in",
+    "z": "tab_storage",
+    "name": "to storage",
+    "links": [
+      "lo_telemetry",
+      "lo_alert"
+    ],
+    "x": 155,
+    "y": 140,
+    "wires": [
+      [
+        "fn_store"
+      ]
+    ]
+  },
+  {
+    "id": "inj_upkeep",
+    "type": "inject",
+    "z": "tab_storage",
+    "name": "Upkeep every 5 min",
+    "props": [
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "repeat": "300",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "30",
+    "topic": "upkeep",
+    "x": 170,
+    "y": 200,
+    "wires": [
+      [
+        "fn_store"
+      ]
+    ]
+  },
+  {
+    "id": "fn_store",
+    "type": "function",
+    "z": "tab_storage",
+    "name": "queue and write",
+    "func": "// Saves telemetry and alerts in PostgreSQL (database solar, user solar_app). Setup: POSTGRES_SETUP.md\n//   telemetry -> save_mqtt_reading(imei, time, reading): readings, and the lamp's row in devices\n//   alert     -> alarm_events\n//   msg.topic \"upkeep\" (every 5 min) -> marks silent lamps offline and updates energy_daily\n// Output: storage problem or recovery.\n// If PostgreSQL is down, reports wait in memory (up to 10000) and are saved later. A restart clears them.\nconst MAX_QUEUE = 10000;\nconst pool = context.get(\"pool\");\nconst queue = context.get(\"queue\") || [];\nconst st = context.get(\"st\") || { busy:0, failed:false, dropped:0 };\ncontext.set(\"queue\", queue);\ncontext.set(\"st\", st);\n\nfunction report(text) {\n    node.send({ topic:\"storage\", payload:{ storage:text, waiting:queue.length, dropped:st.dropped } });\n}\nfunction round(v, d) { const f = Math.pow(10, d); return Math.round(Number(v) * f) / f; }\n\nasync function save() {\n    // \"busy\" older than a minute was left by a Deploy in the middle of a save\n    if (st.busy && Date.now() - st.busy < 60000) { return; }\n    st.busy = Date.now();\n    while (queue.length) {\n        const job = queue[0];\n        try {\n            await pool.query(job.sql, job.args);\n            queue.shift();\n            if (st.failed) { st.failed = false; report(\"working again\"); }\n            node.status({ fill:\"green\", shape:\"dot\", text:\"saved \" + new Date().toLocaleTimeString(\"en-GB\") });\n        } catch (e) {\n            if (/^(22|23|42)/.test(e.code || \"\")) {    // bad data: it would block the queue forever\n                queue.shift();\n                st.dropped++;\n                report(\"not saved: \" + e.message);\n                continue;\n            }\n            if (!st.failed) { st.failed = true; report(\"write failed: \" + (e.message || e.code)); }\n            node.status({ fill:\"red\", shape:\"ring\", text:\"error, \" + queue.length + \" waiting\" });\n            st.busy = 0;\n            setTimeout(save, 5000);\n            return;\n        }\n    }\n    st.busy = 0;\n}\n\nif (!pool) { return null; }                            // no password: status shows \"PostgreSQL not set up\"\n\nif (msg.topic === \"upkeep\") {\n    queue.push({ sql:\"UPDATE devices SET is_online = false WHERE source = 'mqtt' AND is_online \" +\n                     \"AND last_report_at < now() - interval '65 minutes'\", args:[] });\n    queue.push({ sql:\"SELECT save_daily_energy(t - 1, t) FROM (SELECT (now() AT TIME ZONE 'Asia/Bangkok')::date AS t) x\",\n                 args:[] });\n    save();\n    return null;\n}\n\nconst p = msg.payload;\nif (!p || !/^\\d{15}$/.test(p.imei) || p.imei === \"000000000000000\") { return null; }   // offline tests\nconst now = Date.now();\nif (msg.measurement === \"solar_status\") {\n    let time = Date.parse(p.device_time);\n    if (!(Math.abs(now - time) <= 10 * 60000)) {\n        if (!msg.retain) { time = now; }               // the lamp's clock is wrong\n        else if (!(time < now)) { return null; }       // old retained message without a usable time\n    }\n    // Names are the columns of the readings table\n    const reading = {\n        is_lighting:        p.current_load_A > 0.05,  // a lamp that is off can still show a few mA\n        battery_voltage:    p.voltage_battery_V,\n        battery_current_ma: round(p.current_battery_A * 1000, 0),   // + charging, - discharging\n        battery_power:      p.power_battery_W,\n        led_voltage:        p.voltage_load_V,\n        led_current_ma:     round(p.current_load_A * 1000, 0),\n        led_power:          p.power_load_W,\n        solar_voltage:      p.voltage_solar_V,\n        solar_current_ma:   round(p.current_solar_A * 1000, 0),\n        solar_power:        p.power_solar_W,\n        inner_temperature:  Math.round(p.equipment_temp_C),\n        outer_temperature:  Math.round(p.ambient_temp_C),\n        charge_capacity:    p.charge_Wh_today,         // Wh today\n        discharge_capacity: p.discharge_Wh_today,\n        controller_status:  p.controller_status_code,\n        warning_flags:      p.warning_flags,\n        signal_strength:    p.signal                   // stored in devices\n    };\n    queue.push({ sql:\"SELECT save_mqtt_reading($1, $2, $3)\", args:[p.imei, new Date(time), reading] });\n} else if (msg.measurement === \"alarm_event\") {\n    queue.push({ sql:\"INSERT INTO alarm_events (imei, at, event, detail) VALUES ($1, $2, $3, $4)\",\n                 args:[p.imei, new Date(Date.parse(p.time) || now), p.event, p.detail == null ? null : String(p.detail)] });\n} else {\n    return null;\n}\nif (queue.length > MAX_QUEUE) { queue.shift(); st.dropped++; }\nsave();\nreturn null;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "// One connection pool for this node. Login comes from the PG* variables in docker-compose.yml.\nif (!env.get(\"PGPASSWORD\")) {\n    node.status({ fill:\"grey\", shape:\"ring\", text:\"PostgreSQL not set up\" });\n    return;\n}\nconst pool = new pg.Pool({\n    host: env.get(\"PGHOST\") || \"postgres\", port: Number(env.get(\"PGPORT\") || 5432),\n    database: env.get(\"PGDATABASE\") || \"solar\", user: env.get(\"PGUSER\") || \"solar_app\",\n    password: env.get(\"PGPASSWORD\"), max: 2, connectionTimeoutMillis: 5000\n});\npool.on(\"error\", function (e) { node.warn(\"database: \" + e.message); });   // an idle connection was lost\ncontext.set(\"pool\", pool);\n",
+    "finalize": "const pool = context.get(\"pool\");\ncontext.set(\"pool\", undefined);\nif (pool) { pool.end().catch(function () {}); }\n",
+    "libs": [
+      {
+        "var": "pg",
+        "module": "pg"
+      }
+    ],
+    "outputLabels": [
+      "problem"
+    ],
+    "x": 320,
+    "y": 140,
+    "wires": [
+      [
+        "dbg_store"
+      ]
+    ]
+  },
+  {
+    "id": "dbg_store",
+    "type": "debug",
+    "z": "tab_storage",
+    "name": "Storage problem",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 690,
+    "y": 200,
+    "wires": []
+  }
+]

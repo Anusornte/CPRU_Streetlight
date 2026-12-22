@@ -1,0 +1,112 @@
+services:
+
+  # ─── MQTT Broker ────────────────────────────────────────────────────────────
+  mosquitto:
+    image: eclipse-mosquitto:2.0
+    container_name: mqtt_broker
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto/config:/mosquitto/config:ro
+      - ./mosquitto/data:/mosquitto/data
+      - ./mosquitto/log:/mosquitto/log
+    environment:
+      - MQTT_ADMIN_PASSWORD=${MQTT_ADMIN_PASSWORD:?add MQTT_ADMIN_PASSWORD to .env, see .env.example}   # for the healthcheck
+    restart: unless-stopped
+    networks:
+      - solar_net
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -p 1883 -u admin -P \"$$MQTT_ADMIN_PASSWORD\" -t '$$SYS/health' -m ping -q 0 2>/dev/null && echo OK || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+
+  # ─── Node-RED ────────────────────────────────────────────────────────────────
+  nodered:
+    image: nodered/node-red:latest
+    container_name: node_red
+    ports:
+      - "1880:1880"
+    volumes:
+      - ./nodered/data:/data
+    environment:
+      - TZ=Asia/Bangkok
+      - NODE_RED_ENABLE_SAFE_MODE=false
+      # PostgreSQL login for the Storage tab
+      - PGHOST=postgres
+      - PGDATABASE=solar
+      - PGUSER=solar_app
+      - PGPASSWORD=${APP_DB_PASSWORD:?create .env first, see POSTGRES_SETUP.md}
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - solar_net
+
+  # ─── PostgreSQL (lamp list, lamp history, alerts, repairs, users) ────────────
+  # Node-RED and the website sign in as solar_app. The init files run only on the first start.
+  postgres:
+    image: postgres:17-alpine
+    container_name: postgres
+    ports:
+      - "127.0.0.1:5432:5432"      # not reachable from the internet, use an SSH tunnel
+    environment:
+      - TZ=Asia/Bangkok
+      - POSTGRES_DB=solar
+      - POSTGRES_USER=solar_owner
+      - POSTGRES_PASSWORD=${OWNER_DB_PASSWORD:?create .env first, see POSTGRES_SETUP.md}
+      - APP_DB_PASSWORD=${APP_DB_PASSWORD:?create .env first, see POSTGRES_SETUP.md}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Over TCP, because the server answers on its socket before the setup has finished.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "solar_owner", "-d", "solar"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    networks:
+      - solar_net
+
+  # ─── Website (lamp list, map, graphs; add, edit and remove lamps) ───────────
+  # Draft without sign-in: reachable only from this machine. On the VPS use an SSH tunnel.
+  web:
+    build: ./web
+    image: cpru_streetlight_web
+    container_name: web
+    ports:
+      - "127.0.0.1:5180:5180"
+    environment:
+      - TZ=Asia/Bangkok
+      - LISTEN=0.0.0.0
+      - PORT=5180
+      - ALLOWED_HOSTS=localhost:5180,127.0.0.1:5180
+      - PGHOST=postgres
+      - PGDATABASE=solar
+      - PGUSER=solar_app
+      - PGPASSWORD=${APP_DB_PASSWORD:?create .env first, see POSTGRES_SETUP.md}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5180/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      - solar_net
+
+volumes:
+  postgres_data:
+
+# ─── Networks ────────────────────────────────────────────────────────────────
+networks:
+  solar_net:
+    name: solar_net
+    driver: bridge

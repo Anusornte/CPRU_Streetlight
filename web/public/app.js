@@ -1,0 +1,571 @@
+// CPRU website, based on the SolarStreetLink draft. Every value comes from PostgreSQL through server.js;
+// lamps can be added, edited and removed. Lamp reports are saved by Node-RED.
+(() => {
+  const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const store = { get: (k, d) => { try { return localStorage.getItem('solar.' + k) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem('solar.' + k, v); } catch {} } };
+  const state = { lang: store.get('lang', 'en'), theme: store.get('theme', 'auto'), q: '', area: '', status: '', page: 1, period: 'week' };
+  const PAGE = 10, TZ = 'Asia/Bangkok';
+  const t = (k, v = {}) => { const s = STRINGS[k]?.[state.lang === 'th' ? 1 : 0] ?? k;   // a missing text shows its key, never breaks the page
+    return typeof s === 'string' ? s.replace(/\{(\w+)\}/g, (_, n) => v[n]) : s; };
+  const loc = () => (state.lang === 'th' ? 'th-TH' : 'en-GB');
+  const num = (v, d = 0) => (v === null || v === undefined ? '–' : v.toLocaleString(loc(), { minimumFractionDigits: d, maximumFractionDigits: d }));
+  const unit = (v, d, u) => (v === null || v === undefined ? '–' : `${num(v, d)} ${u}`);
+  const date = (ts, o) => new Date(ts).toLocaleString(loc(), { timeZone: TZ, ...o });
+  const ago = ts => {
+    if (!ts) return t('noData');
+    const m = Math.round((ts - Date.now()) / 60e3), f = new Intl.RelativeTimeFormat(loc(), { numeric: 'auto' });
+    return m > -60 ? f.format(Math.min(m, 0), 'minute') : m > -1440 ? f.format(Math.round(m / 60), 'hour') : f.format(Math.round(m / 1440), 'day');
+  };
+  const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+  const applyTheme = () => { document.documentElement.dataset.theme = state.theme === 'auto' ? (darkQuery.matches ? 'dark' : 'light') : state.theme; };
+
+  const PATHS = {
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    dashboard: '<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',
+    devices: '<path d="M9 18h6M10 21h4M8.5 14.5A6 6 0 1 1 15.5 14.5c-.8.7-.9 1.5-.9 1.5H9.4s-.1-.8-.9-1.5z"/>',
+    analytics: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+    settings: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/>',
+    details: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a5.5 5.5 0 0 1 3.5 6"/>',
+    signout: '<path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 8l-4 4 4 4M6 12h10"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', cross: '<path d="M6 6l12 12M18 6L6 18"/>',
+  };
+  const icon = n => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${PATHS[n]}</svg>`;
+
+  // ---------- Data ----------
+  let devices = null, serverOk = true, lastJson = '', user = null, firstRun = false;
+  const isAdmin = () => user?.role === 'admin';
+  const canControl = () => ['admin', 'operator'].includes(user?.role);   // viewer: monitor only
+  // Signed out (session ended, switched off by an admin): back to the sign-in page.
+  const signedOut = () => { user = null; devices = null; lastJson = ''; if (dlg.open) dlg.close(); render(); };
+  const getJson = async url => {
+    const r = await fetch(url);
+    if (r.status === 401) { signedOut(); throw new Error('signIn'); }
+    if (!r.ok) throw new Error(url + ' ' + r.status);
+    return r.json();
+  };
+  // Changes: the answer's JSON is returned, also for refusals, so the form can say what was wrong.
+  const sendJson = async (method, url, body) => {
+    const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 401 && data.error === 'signIn') signedOut();
+    return { ok: r.ok, status: r.status, ...data };
+  };
+  const toast = m => { const el = $('#toast'); (dlg.open ? dlg : document.body).append(el); el.textContent = m; el.classList.add('show'); clearTimeout(toast.id); toast.id = setTimeout(() => el.classList.remove('show'), 3500); };
+  const toDevice = d => ({
+    ...d, zone: d.area || '', updated: d.last_report_at ? +new Date(d.last_report_at) : null,
+    state: !d.last_report_at ? 'wait' : d.is_online ? 'on' : 'off',
+    warnings: names => names.filter((_, i) => (d.warning_flags >> i) & 1),
+  });
+  async function load() {
+    if (!user) return false;
+    const before = serverOk;
+    try {
+      const data = await getJson('/api/devices');
+      serverOk = true;
+      // last_checked_at changes with every message, also when nothing else did
+      const json = JSON.stringify(data.devices, (k, v) => (k === 'last_checked_at' ? undefined : v));
+      if (json !== lastJson) { lastJson = json; devices = data.devices.map(toDevice); return true; }
+    } catch (e) { if (e.message === 'signIn') return false; serverOk = false; }
+    return before !== serverOk;
+  }
+
+  const STATES = { on: ['online', 'check'], off: ['offline', 'cross'], wait: ['noData', ''] };
+  const badge = d => { const [k, i] = STATES[d.state]; return `<span class="badge ${d.state}">${i ? icon(i) : ''}${t(k)}</span>`; };
+  const areaName = z => z || t('noArea');
+  const zones = () => [...new Set(devices.map(d => d.zone))].sort((a, b) => !a - !b || a.localeCompare(b, 'en', { numeric: true }));
+  const byName = (a, b) => a.name.localeCompare(b.name, 'en', { numeric: true });
+  // MQTT lamps send 0-31, the vendor 1-4.
+  const bars = d => Math.max(1, Math.min(4, d.source === 'mqtt' ? Math.ceil(d.signal_strength / 8) : d.signal_strength));
+
+  // ---------- Dialogs ----------
+  const dlg = $('#dialog');
+  let stale = false;
+  function openDialog(title, body, actions = '') {
+    dlg.className = 'wide';
+    dlg.innerHTML = `<header><h2 id="dialog-title">${esc(title)}</h2><button class="icon-btn" data-close aria-label="${t('close')}">${icon('cross')}</button></header><div class="dialog-body">${body}</div><footer>${actions}<button class="btn primary" data-close>${t('close')}</button></footer>`;
+    $$('[data-close]', dlg).forEach(b => (b.onclick = () => dlg.close()));
+    if (!dlg.open) dlg.showModal();
+  }
+  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+  dlg.addEventListener('close', () => { document.body.append($('#tip')); dlg.innerHTML = ''; clearCharts(); if (stale) refresh(); });
+
+  function details(d) {
+    const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+    const card = (h, c) => `<section class="mini"><h3>${h}</h3><dl>${c}</dl></section>`;
+    const trio = p => row(t('voltage'), unit(d[p + '_voltage'], 2, 'V')) + row(t('current'), unit(d[p + '_current_ma'], 0, 'mA')) + row(t('power'), unit(d[p + '_power'], 1, 'W'));
+    const has = d.battery_voltage !== null, warn = d.warnings(t('warnNames'));
+    openDialog(d.name, `<div class="mini-grid">
+      ${card(t('info'), row(t('status'), badge(d)) + row(t('area'), esc(areaName(d.zone))) + row(t('qrCode'), d.qr_code ? `<span class="mono">${esc(d.qr_code)}</span>` : t('missing')) + (d.serial ? row(t('serial'), `<span class="mono">${esc(d.serial)}</span>`) : '') + row('IMEI', d.imei ? esc(d.imei) : t('missing'))
+        + row(t('updated'), d.updated ? `<span title="${date(d.updated)}">${ago(d.updated)}</span>` : t('noData')) + row(t('signal'), d.state === 'on' ? num(d.signal_strength) : '–'))}
+      ${has ? card(t('battery'), (d.battery_percent === null ? '' : row(t('level'), d.battery_percent + '%')) + trio('battery')) + card(t('solar'), trio('solar')) + card(t('light'), trio('led'))
+        + card(t('controller'), row(t('state'), t('states')[d.controller_status] ?? '–') + row(t('warningsH'), warn.length ? warn.map(esc).join('<br>') : t('noWarnings')) + row(t('tempInner'), unit(d.inner_temperature, 0, '°C')) + row(t('tempOuter'), unit(d.outer_temperature, 0, '°C')))
+        + card(t('energyToday'), row(t('chargeToday'), unit(d.charge_capacity, 0, 'Wh')) + row(t('dischargeToday'), unit(d.discharge_capacity, 0, 'Wh'))) : ''}
+      ${card(t('location'), d.latitude === null ? row(t('lat') + ' / ' + t('lng'), t('missing')) : row(t('lat'), d.latitude) + row(t('lng'), d.longitude) + `<div><a target="_blank" rel="noopener" href="${esc(d.map_url)}">${t('openMap')}</a></div>`)}
+      ${d.note || d.edited_at ? card(t('noteH'), (d.note ? `<p class="note">${esc(d.note)}</p>` : '') + (d.edited_at ? row(t('editedAt'), date(d.edited_at, { dateStyle: 'medium', timeStyle: 'short' })) : '')) : ''}
+      ${d.imei ? `<section class="mini"><h3>${t('alarmsH')}</h3><div id="alarms"><p class="empty">${t('loading')}</p></div></section>` : ''}
+      ${d.imei && canControl() ? `<section class="mini control"><h3>${t('controlH')}</h3>
+        <label class="field"><span>${t('brightness')} <b id="lv">100%</b></span><input type="range" id="level" min="10" max="100" step="10" value="100"></label>
+        <label class="check"><input type="checkbox" id="hold"> ${t('holdBox')}</label><small class="muted">${t('holdHelp')}</small>
+        <div class="btn-row"><button class="btn primary" data-cmd="on">${t('cmdOn')}</button><button class="btn" data-cmd="off">${t('cmdOff')}</button><button class="btn" data-cmd="auto">${t('cmdAuto')}</button><button class="btn" data-cmd="refresh">${t('cmdRefresh')}</button></div>
+        <p class="error" id="cmd-err"></p></section>` : ''}
+      ${d.imei ? `<section class="mini"><h3>${t('cmdHistory')}</h3><div id="cmds"><p class="empty">${t('loading')}</p></div></section>` : ''}
+      </div>`, (d.imei ? `<button class="btn" id="settings-btn">${t('lampSettings')}</button>` : '') + (isAdmin() ? `<button class="btn danger" id="del">${t('delLamp')}</button><button class="btn" id="edit">${t('editLamp')}</button>` : '') + (has ? `<button class="btn" id="graphs">${t('graphs')}</button>` : ''));
+    if (has) $('#graphs').onclick = () => graphs(d);
+    if (isAdmin()) { $('#edit').onclick = () => lampDialog(d); $('#del').onclick = () => removeDialog(d); }
+    if (d.imei) {
+      $('#settings-btn').onclick = () => settingsDialog(d);
+      watchCommands(d, $('#cmds'));
+      if (canControl()) {
+        $('#level').oninput = e => ($('#lv').textContent = e.target.value + '%');
+        $$('[data-cmd]').forEach(b => (b.onclick = async () => {
+          $('#cmd-err').textContent = '';
+          const body = { device_id: d.id, action: b.dataset.cmd, hold: $('#hold').checked };
+          if (body.action === 'on') body.brightness = +$('#level').value;
+          const r = await sendJson('POST', '/api/commands', body).catch(() => ({ ok: false }));
+          if (!r.ok) return ($('#cmd-err').textContent = errorText(r));
+          toast(t('cmdQueued')); watchCommands(d, $('#cmds'));
+        }));
+      }
+    }
+    if (d.imei) getJson('/api/alarms?imei=' + d.imei).then(list => {
+      const box = $('#alarms');
+      if (!box) return;
+      box.innerHTML = list.length ? `<ul class="alarms">${list.map(a => `<li><span class="badge ${a.event === 'offline' || a.event === 'warning' ? 'off' : 'on'}">${esc(t('ev_' + a.event))}</span> ${a.event === 'warning' || a.event === 'cleared' ? esc(a.detail || '') : ''}<small>${date(a.at, { dateStyle: 'medium', timeStyle: 'short' })}</small></li>`).join('')}</ul>` : `<p class="empty">${t('noAlarms')}</p>`;
+    }).catch(() => { const box = $('#alarms'); if (box) box.innerHTML = `<p class="notice">${t('liveNoServer')}</p>`; });
+  }
+
+  // Add (d empty) or edit one lamp. Every field of the devices table that a person keeps up to date.
+  async function lampDialog(d) {
+    const v = d || {};
+    let areas = [];
+    try { areas = await getJson('/api/areas'); } catch {}
+    const field = (k, label, attrs = '', help = '') => `<label class="field"><span>${label}</span><input name="${k}" value="${esc(v[k] ?? '')}" autocomplete="off" spellcheck="false" ${attrs}>${help ? `<small>${help}</small>` : ''}<small class="error" data-err="${k}"></small></label>`;
+    openDialog(t(d ? 'editLamp' : 'addLamp'), `<form id="lamp" novalidate><div class="form-grid">
+      ${field('name', t('name'), 'required maxlength="60"')}
+      <label class="field"><span>${t('area')}</span><input name="area" list="area-list" value="${esc(v.zone || '')}" maxlength="40" autocomplete="off"><datalist id="area-list">${areas.map(a => `<option value="${esc(a)}">`).join('')}</datalist><small>${t('areaHelp')}</small></label>
+      ${field('qr_code', t('qrCode'), 'inputmode="numeric" maxlength="4" class="mono"', t('qrHelp'))}
+      ${field('imei', 'IMEI', 'inputmode="numeric" maxlength="15" class="mono"', t('imeiHelp'))}
+      ${field('serial', t('serial'), 'maxlength="32" class="mono"', t('serialHelp32'))}
+      ${field('latitude', t('lat'), 'inputmode="decimal"')}
+      ${field('longitude', t('lng'), 'inputmode="decimal"', t('coordHelp'))}
+      <label class="field wide"><span>${t('noteH')}</span><textarea name="note" rows="3" maxlength="1000">${esc(v.note || '')}</textarea></label>
+      </div><p class="error" id="form-err"></p></form>`, `<button class="btn primary" form="lamp" id="ok">${t(d ? 'saveLamp' : 'addLamp')}</button>`);
+    const f = $('#lamp'), el = n => f.elements[n];
+    el('name').focus();
+    f.onsubmit = async e => {
+      e.preventDefault();
+      $$('[data-err]', f).forEach(x => (x.textContent = '')); $('#form-err').textContent = '';
+      const val = Object.fromEntries(new FormData(f));
+      const errs = {};
+      if (!val.name.trim()) errs.name = t('required');
+      if (val.qr_code && !/^\d{4}$/.test(val.qr_code.trim())) errs.qr_code = t('qrBad');
+      if (val.imei && !/^\d{15}$/.test(val.imei.trim())) errs.imei = t('imeiBad');
+      if (val.serial && !/^[A-Za-z0-9]{32}$/.test(val.serial.trim())) errs.serial = t('serialBad', { n: val.serial.trim().length });
+      if (!val.imei.trim() && !val.serial.trim()) errs.imei = t('needId');
+      const lat = val.latitude.trim(), lng = val.longitude.trim();
+      if ((lat === '') !== (lng === '') || (lat && !(Math.abs(+lat) <= 90)) || (lng && !(Math.abs(+lng) <= 180))) errs.longitude = t('coordBad');
+      const first = Object.keys(errs)[0];
+      if (first) { for (const k in errs) $(`[data-err="${k}"]`, f).textContent = errs[k]; return el(first).focus(); }
+      $('#ok').disabled = true;
+      const r = d ? await sendJson('PUT', '/api/devices?id=' + d.id, val) : await sendJson('POST', '/api/devices', val).catch(() => ({ ok: false }));
+      $('#ok').disabled = false;
+      if (!r.ok) { $('#form-err').textContent = r.message ? t(r.message) : r.status === 400 ? t('formBad') : t('liveNoServer'); return; }
+      dlg.close(); await load(); render(); toast(t(d ? 'lampSaved' : 'added', { d: val.name.trim() }));
+    };
+  }
+
+  function removeDialog(d) {
+    openDialog(t('delLamp'), `<p>${t('delLampAsk', { d: esc(d.name) })}</p><p class="error" id="form-err"></p>`, `<button class="btn danger" id="ok">${t('delLamp')}</button>`);
+    $('#ok').onclick = async () => {
+      $('#ok').disabled = true;
+      const r = await sendJson('DELETE', '/api/devices?id=' + d.id).catch(() => ({ ok: false }));
+      if (!r.ok) { $('#ok').disabled = false; $('#form-err').textContent = t('liveNoServer'); return; }
+      dlg.close(); await load(); render(); toast(t('deleted', { d: d.name }));
+    };
+  }
+
+  function graphs(d) {
+    let span = 'hour', src = 'battery';
+    openDialog(`${t('graphs')}: ${d.name}`, `<div class="toolbar"><div class="segment" role="group" aria-label="${t('period')}"><button data-unit="hour">${t('last24')}</button><button data-unit="day">${t('last14')}</button></div>
+      <div class="segment" role="group" aria-label="${t('readings')}"><button data-src="battery">${t('battery')}</button><button data-src="led">${t('light')}</button><button data-src="solar">${t('solar')}</button></div></div><div class="chart-grid" id="gg"></div>`);
+    const box = $('#gg'), data = {};
+    const paint = async () => {
+      const want = span;
+      $$('[data-unit]', dlg).forEach(b => b.setAttribute('aria-pressed', b.dataset.unit === span));
+      $$('[data-src]', dlg).forEach(b => b.setAttribute('aria-pressed', b.dataset.src === src));
+      try { data[want] ??= await getJson(`/api/history?id=${d.id}&unit=${want}`); } catch { box.innerHTML = `<p class="notice">${t('liveNoServer')}</p>`; return; }
+      if (!box.isConnected || want !== span) return;               // closed or changed while loading
+      const h = data[want], hour = want === 'hour';
+      const defs = [[src + 'V', t('voltage'), 'V', 2], [src + 'Ma', t('current'), 'mA', 0], [src + 'W', t('power'), 'W', 1]];
+      if (src === 'battery') defs.push(['charge', t('chargeToday'), 'Wh', 0], ['discharge', t('dischargeToday'), 'Wh', 0]);
+      box.innerHTML = defs.map(x => `<section class="mini"><h3>${x[1]} (${x[2]})</h3><div class="plot"></div></section>`).join('');
+      clearCharts();
+      $$('.plot', dlg).forEach((el, i) => {
+        const [key, name, u, dec] = defs[i];
+        chart(el, { type: 'line', title: name, unit: u, height: 150, tableLabel: t('table'), empty: t('noReadings'), zero: !/V$/.test(key), format: v => num(v, dec),
+          labels: h.map(r => date(r.t, hour ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short' })),
+          longLabels: h.map(r => date(r.t, hour ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { weekday: 'short', day: 'numeric', month: 'short' })),
+          series: [{ name, color: css('--series-1'), values: h.map(r => r[key]) }] });
+      });
+    };
+    $$('[data-unit]', dlg).forEach(b => (b.onclick = () => { span = b.dataset.unit; paint(); }));
+    $$('[data-src]', dlg).forEach(b => (b.onclick = () => { src = b.dataset.src; paint(); }));
+    paint();
+  }
+
+  // ---------- Pages ----------
+  const head = (k, sub, extra = '') => `<div class="page-head"><div><h1 tabindex="-1">${t(k)}</h1><p>${sub}</p></div>${extra}</div>`;
+  const kpi = (label, value, href, dot = '') => `<${href ? `a href="${href}"` : 'div'} class="kpi"><span>${dot}${label}</span><strong>${value}</strong></${href ? 'a' : 'div'}>`;
+  const ratio = l => { const n = s => l.filter(d => d.state === s).length; return `<div class="ratio" aria-hidden="true"><i class="r-on" style="flex:${n('on')}"></i><i class="r-off" style="flex:${n('off')}"></i><i style="flex:${n('wait')}"></i></div>`; };
+  const count = s => devices.filter(d => d.state === s).length;
+  const openButtons = main => $$('[data-open]', main).forEach(b => (b.onclick = () => details(devices.find(d => d.id === +b.dataset.open))));
+  let map, mapView, repaint = null;
+
+  const pages = {
+    dashboard(main) {
+      const lit = devices.filter(d => d.state === 'on' && d.is_lighting).length, miss = devices.filter(d => d.latitude === null).length;
+      const attn = [...devices.filter(d => d.state === 'off').map(d => [d, badge(d), ago(d.updated)]),
+        ...devices.filter(d => d.state === 'on' && d.warning_flags).map(d => [d, `<span class="badge warn">${esc(d.warnings(t('warnNames'))[0])}</span>`, unit(d.battery_voltage, 2, 'V')])];
+      main.innerHTML = `${head('dashboard', t('dashSub'))}
+        <div class="kpis five">${kpi(t('total'), num(devices.length), '#/devices?')}${kpi(t('online'), num(count('on')), '#/devices?status=on', '<i class="dot-on"></i>')}${kpi(t('offline'), num(count('off')), '#/devices?status=off', '<i class="dot-off"></i>')}${kpi(t('noData'), num(count('wait')), '#/devices?status=wait', '<i class="dot-wait"></i>')}${kpi(t('lit'), num(lit), '')}</div>
+        <div class="dash">
+          <section class="card map-card"><h2>${t('locations')}</h2><div id="map"></div>${miss ? `<p class="foot">${t('noCoords', { n: miss })}</p>` : ''}</section>
+          <section class="card"><h2>${t('attention')}</h2>${attn.length ? `<ul class="attn">${attn.map(([d, b, x]) => `<li><button data-open="${d.id}"><span>${esc(d.name)}</span>${b}<small>${x}</small></button></li>`).join('')}</ul>` : `<p>${t(count('on') ? 'reportingGood' : 'noReports')}</p>`}</section>
+        </div>
+        <section class="card"><h2>${t('byArea')}</h2><p class="sub">${t('byAreaLive')}</p><div class="areas">${zones().map(z => { const l = devices.filter(d => d.zone === z); return `<a href="#/devices?area=${encodeURIComponent(z || '-')}"><span>${esc(areaName(z))}</span><b>${l.filter(d => d.state === 'on').length}/${l.length}</b>${ratio(l)}</a>`; }).join('')}</div></section>`;
+      openButtons(main);
+      const el = $('#map');
+      if (!window.L) { el.innerHTML = `<p class="empty">${t('mapFail')}</p>`; return; }
+      map = L.map(el, { scrollWheelZoom: false });
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
+      const order = { wait: 0, on: 1, off: 2 }, pts = devices.filter(d => d.latitude !== null).sort((a, b) => order[a.state] - order[b.state]);
+      const color = { on: '#12893a', off: '#d32f2f', wait: '#7b8794' };
+      if (mapView) map.setView(mapView.center, mapView.zoom);
+      else if (pts.length) map.fitBounds(pts.map(d => [d.latitude, d.longitude]), { padding: [18, 18] });
+      else map.setView([15.93, 102.015], 14);
+      pts.forEach(d => L.circleMarker([d.latitude, d.longitude], { radius: d.state === 'off' ? 8 : 6, weight: 2, color: '#fff', fillOpacity: 1, fillColor: color[d.state] }).addTo(map)
+        .bindTooltip(`${esc(d.name)} · ${t(STATES[d.state][0])}`).on('click', () => details(d)));
+    },
+
+    devices(main) {
+      main.innerHTML = `${head('devices', t('liveDevSub'), isAdmin() ? `<button class="btn primary" id="add">${t('addLamp')}</button>` : '')}
+        <section class="card flush"><div class="filters"><input type="search" id="q" placeholder="${t('searchLive')}" aria-label="${t('searchLive')}" value="${esc(state.q)}">
+          <select id="f-area" aria-label="${t('area')}"><option value="">${t('allAreas')}</option>${zones().map(z => `<option value="${esc(z || '-')}">${esc(areaName(z))}</option>`).join('')}</select>
+          <select id="f-status" aria-label="${t('status')}"><option value="">${t('allStatus')}</option>${Object.entries(STATES).map(([s, [k]]) => `<option value="${s}">${t(k)}</option>`).join('')}</select></div><div id="list"></div></section>`;
+      $('#f-area').value = state.area; $('#f-status').value = state.status;
+      const paint = () => {
+        const q = state.q.trim().toLowerCase();
+        const rows = devices.filter(d => (!q || [d.name, d.serial, d.imei, d.qr_code].some(x => x?.toLowerCase().includes(q))) && (!state.area || (d.zone || '-') === state.area) && (!state.status || d.state === state.status))
+          .sort((a, b) => (a.state === 'wait') - (b.state === 'wait') || byName(a, b));   // lamps with data first
+        const pagesN = Math.max(1, Math.ceil(rows.length / PAGE)); state.page = Math.min(state.page, pagesN);
+        const from = (state.page - 1) * PAGE;
+        $('#list').innerHTML = !rows.length ? `<div class="empty"><p>${t('none')}</p><button class="btn" id="clear">${t('clear')}</button></div>` : `<table class="devices"><thead><tr><th>${t('device')}</th><th>${t('idCol')}</th><th>${t('status')}</th><th>${t('battery')}</th><th>${t('signal')}</th><th>${t('updated')}</th><th class="act">${t('actions')}</th></tr></thead><tbody>
+          ${rows.slice(from, from + PAGE).map(d => `<tr><td class="c-name"><b>${esc(d.name)}</b><small>${esc(areaName(d.zone))}</small></td><td class="c-serial mono">${d.qr_code ? `<b>QR ${esc(d.qr_code)}</b> ` : ''}${esc(d.imei || d.serial)}</td><td class="c-status">${badge(d)}</td>
+            <td class="c-bat">${d.battery_percent !== null ? `<span class="meter ${d.battery_percent < 30 ? 'low' : ''}"><i style="width:${d.battery_percent}%"></i></span>${d.battery_percent}%` : unit(d.battery_voltage, 2, 'V')}</td>
+            <td class="c-sig">${d.state === 'on' && d.signal_strength !== null ? `<span class="bars" aria-hidden="true">${[1, 2, 3, 4].map(i => `<i class="${i <= bars(d) ? 'f' : ''}"></i>`).join('')}</span>${d.signal_strength}` : '–'}</td><td class="c-upd">${ago(d.updated)}</td>
+            <td class="act"><button class="icon-btn" data-open="${d.id}" title="${t('details')}" aria-label="${t('details')}: ${esc(d.name)}">${icon('details')}</button></td></tr>`).join('')}</tbody></table>
+          <div class="pager"><span>${t('range', { a: from + 1, b: Math.min(from + PAGE, rows.length), n: rows.length })}</span><button class="btn" id="prev" ${state.page === 1 ? 'disabled' : ''}>${t('prev')}</button><span>${state.page} / ${pagesN}</span><button class="btn" id="next" ${state.page === pagesN ? 'disabled' : ''}>${t('next')}</button></div>`;
+        openButtons(main);
+        if ($('#clear')) $('#clear').onclick = () => { Object.assign(state, { q: '', area: '', status: '', page: 1 }); render(); };
+        if ($('#prev')) { $('#prev').onclick = () => { state.page--; paint(); }; $('#next').onclick = () => { state.page++; paint(); }; }
+      };
+      if ($('#add')) $('#add').onclick = () => lampDialog(null);
+      $('#q').oninput = e => { state.q = e.target.value; state.page = 1; paint(); };
+      $('#f-area').onchange = e => { state.area = e.target.value; state.page = 1; paint(); };
+      $('#f-status').onchange = e => { state.status = e.target.value; state.page = 1; paint(); };
+      repaint = paint;                                             // new data must not reset the search box
+      paint();
+    },
+
+    async analytics(main) {
+      const period = state.period, withData = devices.filter(d => d.battery_voltage !== null).sort(byName);
+      let rows;
+      try { rows = await getJson('/api/energy?period=' + period); } catch { if (main.isConnected) main.innerHTML = `${head('analytics', t('anaSub'))}<p class="notice">${t('liveNoServer')}</p>`; return; }
+      if (!main.isConnected || period !== state.period) return;
+      const sum = k => (rows.every(r => r[k] === null) ? null : rows.reduce((a, r) => a + (r[k] ?? 0), 0)), kwh = v => (v === null ? '–' : `${num(v, 2)} <small>kWh</small>`);
+      main.innerHTML = `${head('analytics', t('anaSub'), `<div class="segment" role="group" aria-label="${t('period')}">${['week', 'month', 'year'].map(p => `<button data-p="${p}" aria-pressed="${p === period}">${t(p)}</button>`).join('')}</div>`)}
+        <div class="kpis three">${kpi(t('total'), num(devices.length), '')}${kpi(t('made'), kwh(sum('made')), '')}${kpi(t('used'), kwh(sum('used')), '')}</div>
+        <section class="card"><h2>${t('energy')}</h2><p class="sub">${t('energyNote')}</p><div id="c-energy"></div></section>
+        <div class="two"><section class="card"><h2>${t('statusNow')}</h2>${ratio(devices)}<p class="split"><span><i class="dot-on"></i>${t('online')} <b>${count('on')}</b></span><span><i class="dot-off"></i>${t('offline')} <b>${count('off')}</b></span><span><i class="dot-wait"></i>${t('noData')} <b>${count('wait')}</b></span></p>${count('wait') ? `<p class="foot">${t('noDataHelp')}</p>` : ''}</section>
+        <section class="card"><h2>${t('perDevice')}</h2><p class="sub">${t('perSub')}</p>${withData.length ? `<form id="pick"><select name="d" aria-label="${t('chooseDevice')}">${withData.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select><button class="btn primary">${t('graphs')}</button></form>` : `<p>${t('noData')}</p>`}</section></div>`;
+      $$('[data-p]', main).forEach(b => (b.onclick = async () => { state.period = b.dataset.p; await pages.analytics(main); $(`[data-p="${state.period}"]`)?.focus(); }));
+      const year = period === 'year';
+      chart($('#c-energy'), { type: 'bar', height: 240, title: t('energy'), unit: 'kWh', tableLabel: t('table'), empty: t('noReadings'), format: v => num(v, 2),
+        labels: rows.map(r => date(r.t, year ? { month: 'short' } : { day: 'numeric', month: 'short' })),
+        longLabels: rows.map(r => date(r.t, year ? { month: 'long', year: 'numeric' } : { weekday: 'short', day: 'numeric', month: 'short' })),
+        series: [{ name: t('madeS'), color: css('--series-1'), values: rows.map(r => r.made) }, { name: t('usedS'), color: css('--series-2'), values: rows.map(r => r.used) }] });
+      if ($('#pick')) $('#pick').onsubmit = e => { e.preventDefault(); graphs(devices.find(d => d.id === +e.target.d.value)); };
+    },
+
+    settings(main) {
+      const seg = (name, opts) => `<div class="segment" role="group" aria-label="${t(name)}">${opts.map(([v, l]) => `<button data-set="${name}" data-v="${v}" aria-pressed="${v === (name === 'language' ? state.lang : state.theme)}">${l}</button>`).join('')}</div>`;
+      main.innerHTML = `${head('settings', '')}<div class="two">
+        <section class="card"><h2>${t('preferences')}</h2><div class="pref"><span>${t('language')}</span>${seg('language', [['en', 'English'], ['th', 'ไทย']])}</div><div class="pref"><span>${t('theme')}</span>${seg('theme', [['light', t('lightT')], ['dark', t('dark')], ['auto', t('auto')]])}</div></section>
+        <section class="card"><h2>${t('myAccount')}</h2><div class="pref"><span>${t('uName')}</span><b>${esc(user.name)}</b></div><div class="pref"><span>${t('email')}</span><b>${esc(user.email)}</b></div><div class="pref"><span>${t('uRole')}</span><b>${t(user.role)}</b></div><div class="pref"><span>${t('pwChanged')}</span><b>${user.password_changed_at ? date(user.password_changed_at, { dateStyle: 'medium' }) : '–'}</b></div>
+          <div class="btn-row"><button class="btn" id="me-edit">${t('editName')}</button><button class="btn" id="me-pw">${t('changePw')}</button></div></section>
+        <section class="card"><h2>${t('system')}</h2><div class="pref"><span>${t('version')}</span><b>CPRU draft 0.3</b></div><div class="pref"><span>${t('source')}</span><b>${t('dataSource')}</b></div><div class="pref"><span>${t('inventory')}</span><b>${num(devices.length)}</b></div></section></div>`;
+      $$('[data-set]', main).forEach(b => (b.onclick = () => {
+        const key = b.dataset.set === 'language' ? 'lang' : 'theme';
+        state[key] = b.dataset.v; store.set(key, b.dataset.v); applyTheme(); render();
+        $(`[data-v="${b.dataset.v}"]`).focus();
+        sendJson('PUT', '/api/me', { language: state.lang, theme: state.theme }).then(r => { if (r.user) user = r.user; }).catch(() => {});
+      }));
+      $('#me-edit').onclick = nameDialog;
+      $('#me-pw').onclick = () => passwordDialog(null);
+    },
+
+    // Admins only (the server checks too). Accounts are switched off, never deleted, so history keeps its names.
+    async users(main) {
+      main.innerHTML = `${head('users', t('usersSub'), `<button class="btn primary" id="add-user">${t('addUser')}</button>`)}<section class="card"><div id="ulist"><p class="empty">${t('loading')}</p></div></section>`;
+      $('#add-user').onclick = () => userDialog(null);
+      let list;
+      try { list = await getJson('/api/users'); } catch { if ($('#ulist')) $('#ulist').innerHTML = `<p class="notice">${t('liveNoServer')}</p>`; return; }
+      if (!$('#ulist')) return;
+      $('#ulist').innerHTML = `<div class="table-scroll"><table class="users"><thead><tr><th>${t('uName')}</th><th>${t('uRole')}</th><th>${t('status')}</th><th>${t('lastLogin')}</th><th class="act">${t('actions')}</th></tr></thead><tbody>
+        ${list.map(u => `<tr${u.active ? '' : ' class="off"'}><td><b>${esc(u.name)}</b>${u.id === user.id ? ` <span class="badge wait">${t('you')}</span>` : ''}<small>${esc(u.email)}</small></td><td>${t(u.role)}</td>
+          <td><span class="badge ${u.active ? 'on' : 'off'}">${t(u.active ? 'uActive' : 'uInactive')}</span></td><td>${u.last_login_at ? ago(+new Date(u.last_login_at)) : t('never')}</td>
+          <td class="act"><button class="btn" data-edit="${u.id}">${t('uEdit')}</button> <button class="btn" data-pw="${u.id}">${t('setPw')}</button></td></tr>`).join('')}</tbody></table></div>`;
+      $$('[data-edit]', main).forEach(b => (b.onclick = () => userDialog(list.find(u => u.id === +b.dataset.edit))));
+      $$('[data-pw]', main).forEach(b => (b.onclick = () => passwordDialog(list.find(u => u.id === +b.dataset.pw))));
+    },
+  };
+
+  // ---------- Light control ----------
+  const CMD_STATUS = { pending: 'wait', sent: 'wait', confirmed: 'on', not_confirmed: 'warn', failed: 'off' };
+  const cmdName = c => t('act_' + c.action) + (c.action === 'on' ? ` ${c.params.brightness}%` : '') + (c.params.hold ? ` · ${t('holdShort')}` : '')
+    + (c.params.changes ? ` · ${Object.keys(c.params.changes).length} ${t('values')}` : '');
+  // Shows the last commands of a lamp. While one is on its way it checks again every 3 s.
+  async function watchCommands(d, box) {
+    clearTimeout(watchCommands.id);
+    if (!box || !box.isConnected) return;
+    let list;
+    try { list = await getJson('/api/commands?device=' + d.id); } catch { box.innerHTML = `<p class="notice">${t('liveNoServer')}</p>`; return; }
+    if (!box.isConnected) return;
+    box.innerHTML = list.length ? `<ul class="alarms">${list.slice(0, 8).map(c => `<li><span class="badge ${CMD_STATUS[c.status]}">${t('cs_' + c.status)}</span> ${esc(cmdName(c))}
+      <small>${esc(c.user_name || '')} · ${date(c.created_at, { timeStyle: 'short', dateStyle: 'short' })}</small>${c.vendor_message && c.status !== 'confirmed' ? `<small class="why">${esc(c.vendor_message)}</small>` : ''}</li>`).join('')}</ul>` : `<p class="empty">${t('noCmds')}</p>`;
+    if (list.some(c => c.status === 'pending' || c.status === 'sent')) watchCommands.id = setTimeout(() => watchCommands(d, box), 3000);
+  }
+
+  // Lamp settings: everyone can look; admins and operators can read them from the lamp and change the lighting schedule.
+  async function settingsDialog(d) {
+    const box = () => $('#set-body');
+    openDialog(`${t('lampSettings')}: ${d.name}`, `<div id="set-body"><p class="empty">${t('loading')}</p></div>`,
+      canControl() ? `<button class="btn" id="read-set">${t('readSet')}</button><button class="btn primary" form="sf" id="ok" disabled>${t('saveSet')}</button>` : '');
+    const draw = async () => {
+      let s;
+      try { s = await getJson('/api/settings?device=' + d.id); } catch { if (box()) box().innerHTML = `<p class="notice">${t('liveNoServer')}</p>`; return; }
+      if (!box()) return;
+      const fresh = s.read_at && Date.now() - new Date(s.read_at) < 864e5, editable = canControl() && fresh;
+      const fields = Object.fromEntries(s.fields.map(f => [f.key, f]));
+      const val = f => (f.value === null ? '–' : f.choices ? t('ch_' + f.choices[f.value]) : `${num(f.value, f.step === 0.01 || f.scale === 100 ? 2 : f.scale === 10 ? 1 : 0)} ${f.unit}`);
+      const input = f => (f.choices ? `<select name="${f.key}" aria-label="${t('set_' + f.key)}">${f.choices.map((c, i) => `<option value="${i}" ${i === f.value ? 'selected' : ''}>${t('ch_' + c)}</option>`).join('')}</select>`
+        : `<span class="num-in"><input type="number" name="${f.key}" value="${f.value}" min="${f.min}" max="${f.max}" step="${f.step}" required><span>${f.unit}</span></span>`);
+      const cell = f => (editable && f.edit ? input(f) : val(f));
+      const rowOf = f => `<tr><th>${t('set_' + f.key)}</th><td>${cell(f)}</td></tr>`;
+      const periods = [1, 2, 3, 4, 5].map(n => `<tr><th>${t('periodN', { n })}</th>${['hours', 'motion', 'nobody'].map(k => `<td>${cell(fields[`p${n}_${k}`])}</td>`).join('')}</tr>`).join('');
+      box().innerHTML = `${!s.read_at ? `<p class="notice">${t(canControl() ? 'setNever' : 'setNeverView')}</p>` : `<p class="muted">${t('setReadAt', { a: date(s.read_at, { dateStyle: 'medium', timeStyle: 'short' }) })}${canControl() && !fresh ? ' ' + t('setOld') : ''}</p>`}
+        ${s.read_at ? `<form id="sf" novalidate><div class="set-grid"><section><h3>${t('setLight')}</h3><table class="set">${rowOf(fields.output_mode)}${rowOf(fields.motion_hold_s)}</table>
+          <table class="set periods"><thead><tr><th></th><th>${t('setHours')}</th><th>${t('setMotion')}</th><th>${t('setNobody')}</th></tr></thead><tbody>${periods}
+          <tr><th>${t('setMorning')} ${cell(fields.morning)}</th>${['hours', 'motion', 'nobody'].map(k => `<td>${cell(fields['morning_' + k])}</td>`).join('')}</tr></tbody></table>
+          ${editable ? `<p class="notice">${t('setWarn')}</p>` : ''}</section>
+          <section><h3>${t('setBattery')}</h3><table class="set">${s.fields.filter(f => !f.edit).map(rowOf).join('')}</table><p class="muted">${t('setFixed')}</p></section></div><p class="error" id="form-err"></p></form>` : ''}`;
+      if ($('#ok')) $('#ok').disabled = !editable;
+      const f = $('#sf');
+      if (f && editable) f.onsubmit = async e => {
+        e.preventDefault();
+        $('#form-err').textContent = '';
+        if (!f.reportValidity()) return;
+        const values = {};
+        for (const el of f.elements) if (el.name) values[el.name] = +el.value;
+        $('#ok').disabled = true;
+        const r = await sendJson('POST', '/api/commands', { device_id: d.id, action: 'set_params', values }).catch(() => ({ ok: false }));
+        if ($('#ok')) $('#ok').disabled = false;
+        if (!r.ok) return ($('#form-err').textContent = errorText(r));
+        toast(t('cmdQueued')); waitFor(r.id);
+      };
+    };
+    // After a read or a write: show the lamp's answer when Node-RED has it.
+    const waitFor = id => {
+      const tick = async () => {
+        if (!box()) return;
+        const c = (await getJson('/api/commands?device=' + d.id).catch(() => [])).find(x => x.id === id);
+        if (c && (c.status === 'pending' || c.status === 'sent')) return setTimeout(tick, 3000);
+        if (c) toast(c.status === 'confirmed' ? t('cmdDone') : `${t('cs_' + c.status)}: ${c.vendor_message || ''}`);
+        draw();
+      };
+      tick();
+    };
+    if ($('#read-set')) $('#read-set').onclick = async () => {
+      const r = await sendJson('POST', '/api/commands', { device_id: d.id, action: 'refresh_params' }).catch(() => ({ ok: false }));
+      if (!r.ok) return toast(errorText(r));
+      toast(t('cmdQueued')); waitFor(r.id);
+    };
+    draw();
+  }
+
+  // ---------- Accounts ----------
+  const pwField = (name, label, help = '', auto = 'new-password') => `<label class="field"><span>${label}</span><span class="pw"><input type="password" name="${name}" required autocomplete="${auto}" maxlength="200"><button type="button" class="eye">${t('show')}</button></span>${help ? `<small>${help}</small>` : ''}<small class="error" data-err="${name}"></small></label>`;
+  const eyes = el => $$('.eye', el).forEach(b => (b.onclick = () => { const i = b.previousElementSibling, s = i.type === 'password'; i.type = s ? 'text' : 'password'; b.textContent = t(s ? 'hide' : 'show'); }));
+  const FIELD_ERR = { name: 'required', email: 'emailBad', password: 'pwShort', current: 'pwWrong', role: 'formBad', readFirst: 'readFirst', noChange: 'noChange', brightness: 'formBad' };
+  const errorText = r => (r.message ? t(r.message) : r.error && r.error !== 'used' && STRINGS[r.error] ? t(r.error) : r.status === 400 ? t(FIELD_ERR[r.field] || 'formBad') : t('liveNoServer'));
+  const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  // One form: checks in the browser, sends, and shows the server's refusal next to its field.
+  function dialogForm(f, check, sendIt, done) {
+    eyes(f);
+    f.onsubmit = async e => {
+      e.preventDefault();
+      $$('[data-err]', f).forEach(x => (x.textContent = '')); $('#form-err').textContent = '';
+      const val = Object.fromEntries(new FormData(f)), errs = check(val), first = Object.keys(errs)[0];
+      if (first) { for (const k in errs) $(`[data-err="${k}"]`, f).textContent = errs[k]; return f.elements[first].focus(); }
+      $('#ok').disabled = true;
+      const r = await sendIt(val).catch(() => ({ ok: false }));
+      if ($('#ok')) $('#ok').disabled = false;
+      if (!r.ok) {
+        const box = r.field && $(`[data-err="${r.field}"]`, f);
+        if (box) { box.textContent = errorText(r); f.elements[r.field]?.focus(); } else $('#form-err').textContent = errorText(r);
+        return;
+      }
+      done(r, val);
+    };
+  }
+  const checkPw = (val, errs = {}) => { if (val.password.length < 8) errs.password = t('pwShort'); else if (val.password !== val.password2) errs.password2 = t('pwSame'); return errs; };
+
+  // Add (u empty) or edit an account.
+  function userDialog(u) {
+    const self = u?.id === user.id;
+    openDialog(t(u ? 'editUser' : 'addUser'), `<form id="uf" novalidate><div class="form-grid">
+      <label class="field"><span>${t('uName')}</span><input name="name" value="${esc(u?.name || '')}" required maxlength="60" autocomplete="off"><small class="error" data-err="name"></small></label>
+      <label class="field"><span>${t('email')}</span><input type="email" name="email" value="${esc(u?.email || '')}" required maxlength="120" autocomplete="off" spellcheck="false"><small>${t('emailHelp')}</small><small class="error" data-err="email"></small></label>
+      <fieldset class="radio"><legend>${t('uRole')}</legend>${['viewer', 'operator', 'admin'].map(r => `<label><input type="radio" name="role" value="${r}" ${(u?.role || 'viewer') === r ? 'checked' : ''} ${self ? 'disabled' : ''}> ${t(r)}</label>`).join('')}<small>${t('roleHelp')}</small></fieldset>
+      ${u ? `<label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''} ${self ? 'disabled' : ''}> ${t('uActiveBox')}</label>` : pwField('password', t('password'), t('pwHelp')) + pwField('password2', t('pwAgain'))}
+      </div>${self ? `<p class="notice">${t('selfNote')}</p>` : ''}<p class="error" id="form-err"></p></form>`, `<button class="btn primary" form="uf" id="ok">${t(u ? 'saveLamp' : 'addUser')}</button>`);
+    const f = $('#uf');
+    f.elements.name.focus();
+    dialogForm(f, val => {
+      const errs = {};
+      if (!val.name.trim()) errs.name = t('required');
+      if (!EMAIL.test(val.email.trim())) errs.email = t('emailBad');
+      return u ? errs : checkPw(val, errs);
+    }, val => {
+      const body = { name: val.name, email: val.email, role: self ? u.role : val.role, active: self ? true : u ? val.active === 'on' : true, password: val.password };
+      return u ? sendJson('PUT', '/api/users?id=' + u.id, body) : sendJson('POST', '/api/users', body);
+    }, (r, val) => {
+      dlg.close();
+      if (self) user = { ...user, name: val.name.trim(), email: val.email.trim().toLowerCase() };
+      render(); toast(t(u ? 'lampSaved' : 'added', { d: val.name.trim() }));
+    });
+  }
+
+  // Own password (needs the current one) or, for an admin, a new password for someone else.
+  function passwordDialog(u) {
+    const own = !u || u.id === user.id;
+    openDialog(own ? t('changePw') : t('setPwFor', { d: u.name }), `<form id="pf" novalidate><div class="form-grid one">
+      ${own ? pwField('current', t('pwCurrent'), '', 'current-password') : `<p class="notice">${t('setPwNote')}</p>`}
+      ${pwField('password', t('pwNew'), t('pwHelp'))}${pwField('password2', t('pwAgain'))}
+      </div><p class="error" id="form-err"></p></form>`, `<button class="btn primary" form="pf" id="ok">${t('savePw')}</button>`);
+    const f = $('#pf');
+    $('input', f).focus();
+    dialogForm(f, val => checkPw(val, own && !val.current ? { current: t('required') } : {}),
+      val => (own ? sendJson('POST', '/api/me/password', { current: val.current, password: val.password }) : sendJson('POST', '/api/users/password?id=' + u.id, { password: val.password })),
+      () => { dlg.close(); toast(t('pwSaved')); if (own) getJson('/api/session').then(s => { if (s.user) { user = s.user; render(); } }).catch(() => {}); });
+  }
+
+  function nameDialog() {
+    openDialog(t('editName'), `<form id="nf" novalidate><label class="field"><span>${t('uName')}</span><input name="name" value="${esc(user.name)}" required maxlength="60"><small class="error" data-err="name"></small></label><p class="error" id="form-err"></p></form>`,
+      `<button class="btn primary" form="nf" id="ok">${t('saveLamp')}</button>`);
+    const f = $('#nf');
+    f.elements.name.select();
+    dialogForm(f, val => (val.name.trim() ? {} : { name: t('required') }), val => sendJson('PUT', '/api/me', { name: val.name }), r => { user = r.user; dlg.close(); render(); });
+  }
+
+  // Sign-in page from the draft. While there is no account at all it makes the first admin instead.
+  function loginPage(app) {
+    const setup = firstRun;
+    app.innerHTML = `<main class="login"><img src="lamp.png" alt="" width="788" height="788"><div class="login-box"><div class="brand">${icon('sun')}<b>CPRU Solar Street Light</b></div>
+      <h1>${t(setup ? 'setupH' : 'welcome')}</h1><p>${t(setup ? 'setupSub' : 'signinSub')}</p>
+      <form id="login" novalidate>${setup ? `<label class="field"><span>${t('uName')}</span><input name="name" required maxlength="60" autocomplete="name"><small class="error" data-err="name"></small></label>` : ''}
+      <label class="field"><span>${t('email')}</span><input type="email" name="email" required maxlength="120" autocomplete="username" spellcheck="false"><small class="error" data-err="email"></small></label>
+      ${pwField('password', t('password'), setup ? t('pwHelp') : '', setup ? 'new-password' : 'current-password')}${setup ? pwField('password2', t('pwAgain')) : ''}
+      <button class="btn primary block" id="ok">${t(setup ? 'setupBtn' : 'signin')}</button><p class="error" id="form-err" role="alert"></p></form>
+      <button class="link" id="lang">${state.lang === 'en' ? 'ภาษาไทย' : 'English'}</button></div></main>`;
+    $('#lang').onclick = () => { state.lang = state.lang === 'en' ? 'th' : 'en'; store.set('lang', state.lang); render(); };
+    const f = $('#login');
+    $('input', f).focus();
+    dialogForm(f, val => {
+      const errs = {};
+      if (setup && !val.name.trim()) errs.name = t('required');
+      if (!EMAIL.test(val.email.trim())) errs.email = t('emailBad');
+      if (setup) checkPw(val, errs); else if (!val.password) errs.password = t('required');
+      return errs;
+    }, val => sendJson('POST', setup ? '/api/setup' : '/api/login', { ...val, language: state.lang, theme: state.theme }), r => signedIn(r.user));
+  }
+  async function signedIn(u) {
+    user = u; firstRun = false;
+    state.lang = u.language; state.theme = u.theme; store.set('lang', u.language); store.set('theme', u.theme); applyTheme();
+    if (!location.hash || location.hash === '#/') history.replaceState(null, '', '#/dashboard');
+    devices = null; render(); await load(); render();
+  }
+  async function signOut() {
+    await sendJson('POST', '/api/logout').catch(() => {});
+    history.replaceState(null, '', location.pathname); signedOut();
+  }
+
+  function banner() {
+    const el = $('#live');
+    if (!el) return;
+    const last = Math.max(0, ...devices.map(d => d.updated || 0));
+    const bad = !serverOk ? 'liveNoServer' : '';
+    el.className = 'draft' + (bad ? ' bad' : '');
+    const text = bad ? t(bad) : last ? t('liveOk', { a: ago(last) }) : t('liveNone');
+    if (el.textContent !== text) el.textContent = text;
+  }
+
+  function render() {
+    document.documentElement.lang = state.lang;
+    if (map) { mapView = { center: map.getCenter(), zoom: map.getZoom() }; map.remove(); map = null; }
+    repaint = null; stale = false;
+    const app = $('#app');
+    if (!user) { loginPage(app); document.title = 'CPRU Solar Street Light'; clearCharts(); return; }
+    if (!devices) { app.innerHTML = `<p class="empty">${t(serverOk ? 'loading' : 'liveNoServer')}</p>`; return; }
+    const [path, query] = location.hash.replace(/^#\/?/, '').split('?');
+    if (query !== undefined) {
+      const p = new URLSearchParams(query);
+      Object.assign(state, { q: '', area: p.get('area') || '', status: p.get('status') || '', page: 1 });
+      history.replaceState(null, '', '#/' + path);
+    }
+    const allowed = Object.keys(pages).filter(r => r !== 'users' || isAdmin());
+    const route = allowed.includes(path) ? path : 'dashboard';
+    app.innerHTML = `<div class="shell"><aside><div class="brand">${icon('sun')}<div><b>CPRU Street Light</b><small>${t('tagline')}</small></div></div>
+      <nav>${allowed.map(r => `<a href="#/${r}" ${r === route ? 'aria-current="page"' : ''}>${icon(r)}<span>${t(r)}</span></a>`).join('')}</nav>
+      <div class="account"><div><b>${esc(user.name)}</b><small>${t(user.role)}</small></div><button class="icon-btn" id="signout" title="${t('signout')}" aria-label="${t('signout')}">${icon('signout')}</button></div></aside>
+      <div class="content"><div class="draft" id="live" role="status"></div><main id="main"></main></div></div>`;
+    banner();
+    $('#signout').onclick = signOut;
+    pages[route]($('#main'));
+    document.title = `${t(route)} – CPRU Solar Street Light`;
+    clearCharts();
+  }
+
+  // Shows new data without losing the place: scroll, search box and open dialogs stay as they are.
+  function refresh() {
+    if (dlg.open) { stale = true; banner(); return; }
+    if (repaint) { banner(); repaint(); return; }
+    const y = scrollY; render(); scrollTo(0, y);
+  }
+
+  addEventListener('hashchange', () => { if (dlg.open) dlg.close(); render(); scrollTo(0, 0); $('h1')?.focus({ preventScroll: true }); });
+  darkQuery.addEventListener('change', () => { if (state.theme === 'auto') { applyTheme(); if (!dlg.open && devices) render(); } });
+  applyTheme();
+  const poll = async () => { if (user) { const changed = await load(); if (changed && user) refresh(); else if (user) banner(); } setTimeout(poll, 10e3); };
+  (async () => {
+    $('#app').innerHTML = `<p class="empty">${t('loading')}</p>`;
+    try {
+      const s = await getJson('/api/session');
+      firstRun = s.firstRun;
+      if (s.user) await signedIn(s.user); else render();
+    } catch { serverOk = false; $('#app').innerHTML = `<p class="empty">${t('liveNoServer')}</p>`; }
+    setTimeout(poll, 10e3);
+  })();
+})();
