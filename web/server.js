@@ -50,17 +50,17 @@ const isId = v => /^\d{1,9}$/.test(v || '');
 class BadRequest extends Error {}
 
 // Checks the form of the add and edit dialogs. Returns the values for the devices table.
+// The serial number is required: it is the lamp's identity. The IMEI is only needed for MQTT reports and control.
+// The QR code is not on the website any more; it comes from Chaiyaphumi.md and edits keep it.
 async function lampFields(b) {
   const text = (v, max) => { const s = typeof v === 'string' ? v.trim() : ''; if (s.length > max) throw new BadRequest('too long'); return s || null; };
   const f = {
-    name: text(b.name, 60), serial: text(b.serial, 32), imei: text(b.imei, 15), qr_code: text(b.qr_code, 4),
+    name: text(b.name, 60), serial: text(b.serial, 32), imei: text(b.imei, 15),
     note: text(b.note, 1000), area: text(b.area, 40),
   };
   if (!f.name) throw new BadRequest('name');
-  if (f.serial && !/^[A-Za-z0-9]{32}$/.test(f.serial)) throw new BadRequest('serial');
+  if (!f.serial || !/^[A-Za-z0-9]{32}$/.test(f.serial)) throw new BadRequest('serial');
   if (f.imei && !/^\d{15}$/.test(f.imei)) throw new BadRequest('imei');
-  if (!f.serial && !f.imei) throw new BadRequest('serial or imei');
-  if (f.qr_code && !/^\d{4}$/.test(f.qr_code)) throw new BadRequest('qr_code');
   const coord = (v, lim) => { if (v === '' || v === null || v === undefined) return null; const n = Number(v); if (!Number.isFinite(n) || Math.abs(n) > lim) throw new BadRequest('coordinates'); return n; };
   f.latitude = coord(b.latitude, 90); f.longitude = coord(b.longitude, 180);
   if ((f.latitude === null) !== (f.longitude === null)) throw new BadRequest('coordinates');
@@ -72,7 +72,7 @@ async function lampFields(b) {
   delete f.area;
   return f;
 }
-const COLS = ['name', 'serial', 'imei', 'qr_code', 'area_id', 'latitude', 'longitude', 'note'];
+const COLS = ['name', 'serial', 'imei', 'area_id', 'latitude', 'longitude', 'note'];
 
 // ─── Lamp settings, G7 registers 200-231 (G7_20230414_EN.md) ─────────────────
 // Only the lighting schedule can be changed from the website. Battery and LED current settings

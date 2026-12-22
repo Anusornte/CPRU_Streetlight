@@ -2,6 +2,7 @@
 
 Run from anywhere:  python postgres/make_devices_sql.py
 The area is the lamp name without its trailing number (WaterPark12 -> WaterPark).
+The serial number is the lamp's identity: running the SQL again updates lamps that match by serial.
 """
 import re
 from pathlib import Path
@@ -31,7 +32,9 @@ assert len(rows) == 175, len(rows)
 
 TARGET.write_text(
     "-- The 175 solar lights of Chaiyaphumi.md. Made by ../make_devices_sql.py, do not edit by hand.\n"
-    "-- Safe to run again: existing lights are not changed.\n"
+    "-- Safe to run again. Lights are found by serial number: a light already in the database gets the\n"
+    "-- IMEI, QR code, name, area and coordinates of Chaiyaphumi.md (website edits to these are overwritten).\n"
+    "-- A removed light stays removed.\n"
     "\\set ON_ERROR_STOP on\n"
     "BEGIN;\n"
     "CREATE TEMP TABLE import (serial text, imei text, qr_code text, name text, area text, latitude float8, longitude float8) ON COMMIT DROP;\n"
@@ -41,7 +44,10 @@ TARGET.write_text(
     "INSERT INTO devices (serial, imei, qr_code, name, area_id, latitude, longitude)\n"
     "SELECT i.serial, i.imei, i.qr_code, i.name, a.id, i.latitude, i.longitude\n"
     "FROM import i JOIN areas a ON a.name = i.area ORDER BY i.name\n"
-    "ON CONFLICT (serial) DO NOTHING;\n"
+    "ON CONFLICT (serial) DO UPDATE SET imei = excluded.imei, qr_code = excluded.qr_code, name = excluded.name,\n"
+    "    area_id = excluded.area_id, latitude = excluded.latitude, longitude = excluded.longitude\n"
+    "WHERE (devices.imei, devices.qr_code, devices.name, devices.area_id, devices.latitude, devices.longitude)\n"
+    "    IS DISTINCT FROM (excluded.imei, excluded.qr_code, excluded.name, excluded.area_id, excluded.latitude, excluded.longitude);\n"
     "COMMIT;\n",
     encoding="utf-8", newline="\n")
 print(f"wrote {len(rows)} lights to {TARGET}")

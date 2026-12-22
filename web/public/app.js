@@ -91,13 +91,16 @@
   dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
   dlg.addEventListener('close', () => { document.body.append($('#tip')); dlg.innerHTML = ''; clearCharts(); if (stale) refresh(); });
 
+  // The serial number is the lamp's identity. Pages show its last 8 characters; search and the form use all 32.
+  const sn = d => (d.serial || '').slice(-8);
+
   function details(d) {
     const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
     const card = (h, c) => `<section class="mini"><h3>${h}</h3><dl>${c}</dl></section>`;
     const trio = p => row(t('voltage'), unit(d[p + '_voltage'], 2, 'V')) + row(t('current'), unit(d[p + '_current_ma'], 0, 'mA')) + row(t('power'), unit(d[p + '_power'], 1, 'W'));
     const has = d.battery_voltage !== null, warn = d.warnings(t('warnNames'));
     openDialog(d.name, `<div class="mini-grid">
-      ${card(t('info'), row(t('status'), badge(d)) + row(t('area'), esc(areaName(d.zone))) + row(t('qrCode'), d.qr_code ? `<span class="mono">${esc(d.qr_code)}</span>` : t('missing')) + (d.serial ? row(t('serial'), `<span class="mono">${esc(d.serial)}</span>`) : '') + row('IMEI', d.imei ? esc(d.imei) : t('missing'))
+      ${card(t('info'), row(t('status'), badge(d)) + row(t('area'), esc(areaName(d.zone))) + row(t('sn'), d.serial ? `<span class="mono" title="${esc(d.serial)}">${esc(sn(d))}</span>` : t('missing')) + row('IMEI', d.imei ? esc(d.imei) : t('missing'))
         + row(t('updated'), d.updated ? `<span title="${date(d.updated)}">${ago(d.updated)}</span>` : t('noData')) + row(t('signal'), d.state === 'on' ? num(d.signal_strength) : '–'))}
       ${has ? card(t('battery'), (d.battery_percent === null ? '' : row(t('level'), d.battery_percent + '%')) + trio('battery')) + card(t('solar'), trio('solar')) + card(t('light'), trio('led'))
         + card(t('controller'), row(t('state'), t('states')[d.controller_status] ?? '–') + row(t('warningsH'), warn.length ? warn.map(esc).join('<br>') : t('noWarnings')) + row(t('tempInner'), unit(d.inner_temperature, 0, '°C')) + row(t('tempOuter'), unit(d.outer_temperature, 0, '°C')))
@@ -145,9 +148,8 @@
     openDialog(t(d ? 'editLamp' : 'addLamp'), `<form id="lamp" novalidate><div class="form-grid">
       ${field('name', t('name'), 'required maxlength="60"')}
       <label class="field"><span>${t('area')}</span><input name="area" list="area-list" value="${esc(v.zone || '')}" maxlength="40" autocomplete="off"><datalist id="area-list">${areas.map(a => `<option value="${esc(a)}">`).join('')}</datalist><small>${t('areaHelp')}</small></label>
-      ${field('qr_code', t('qrCode'), 'inputmode="numeric" maxlength="4" class="mono"', t('qrHelp'))}
+      ${field('serial', t('serial'), 'required maxlength="32" class="mono"', t('serialHelp32'))}
       ${field('imei', 'IMEI', 'inputmode="numeric" maxlength="15" class="mono"', t('imeiHelp'))}
-      ${field('serial', t('serial'), 'maxlength="32" class="mono"', t('serialHelp32'))}
       ${field('latitude', t('lat'), 'inputmode="decimal"')}
       ${field('longitude', t('lng'), 'inputmode="decimal"', t('coordHelp'))}
       <label class="field wide"><span>${t('noteH')}</span><textarea name="note" rows="3" maxlength="1000">${esc(v.note || '')}</textarea></label>
@@ -160,10 +162,9 @@
       const val = Object.fromEntries(new FormData(f));
       const errs = {};
       if (!val.name.trim()) errs.name = t('required');
-      if (val.qr_code && !/^\d{4}$/.test(val.qr_code.trim())) errs.qr_code = t('qrBad');
+      if (!val.serial.trim()) errs.serial = t('required');
+      else if (!/^[A-Za-z0-9]{32}$/.test(val.serial.trim())) errs.serial = t('serialBad', { n: val.serial.trim().length });
       if (val.imei && !/^\d{15}$/.test(val.imei.trim())) errs.imei = t('imeiBad');
-      if (val.serial && !/^[A-Za-z0-9]{32}$/.test(val.serial.trim())) errs.serial = t('serialBad', { n: val.serial.trim().length });
-      if (!val.imei.trim() && !val.serial.trim()) errs.imei = t('needId');
       const lat = val.latitude.trim(), lng = val.longitude.trim();
       if ((lat === '') !== (lng === '') || (lat && !(Math.abs(+lat) <= 90)) || (lng && !(Math.abs(+lng) <= 180))) errs.longitude = t('coordBad');
       const first = Object.keys(errs)[0];
@@ -257,12 +258,12 @@
       $('#f-area').value = state.area; $('#f-status').value = state.status;
       const paint = () => {
         const q = state.q.trim().toLowerCase();
-        const rows = devices.filter(d => (!q || [d.name, d.serial, d.imei, d.qr_code].some(x => x?.toLowerCase().includes(q))) && (!state.area || (d.zone || '-') === state.area) && (!state.status || d.state === state.status))
+        const rows = devices.filter(d => (!q || [d.name, d.serial, d.imei].some(x => x?.toLowerCase().includes(q))) && (!state.area || (d.zone || '-') === state.area) && (!state.status || d.state === state.status))
           .sort((a, b) => (a.state === 'wait') - (b.state === 'wait') || byName(a, b));   // lamps with data first
         const pagesN = Math.max(1, Math.ceil(rows.length / PAGE)); state.page = Math.min(state.page, pagesN);
         const from = (state.page - 1) * PAGE;
         $('#list').innerHTML = !rows.length ? `<div class="empty"><p>${t('none')}</p><button class="btn" id="clear">${t('clear')}</button></div>` : `<table class="devices"><thead><tr><th>${t('device')}</th><th>${t('idCol')}</th><th>${t('status')}</th><th>${t('battery')}</th><th>${t('signal')}</th><th>${t('updated')}</th><th class="act">${t('actions')}</th></tr></thead><tbody>
-          ${rows.slice(from, from + PAGE).map(d => `<tr><td class="c-name"><b>${esc(d.name)}</b><small>${esc(areaName(d.zone))}</small></td><td class="c-serial mono">${d.qr_code ? `<b>QR ${esc(d.qr_code)}</b> ` : ''}${esc(d.imei || d.serial)}</td><td class="c-status">${badge(d)}</td>
+          ${rows.slice(from, from + PAGE).map(d => `<tr><td class="c-name"><b>${esc(d.name)}</b><small>${esc(areaName(d.zone))}</small></td><td class="c-serial mono">${d.serial ? `<b title="${esc(d.serial)}">${esc(sn(d))}</b> ` : ''}${esc(d.imei || '')}</td><td class="c-status">${badge(d)}</td>
             <td class="c-bat">${d.battery_percent !== null ? `<span class="meter ${d.battery_percent < 30 ? 'low' : ''}"><i style="width:${d.battery_percent}%"></i></span>${d.battery_percent}%` : unit(d.battery_voltage, 2, 'V')}</td>
             <td class="c-sig">${d.state === 'on' && d.signal_strength !== null ? `<span class="bars" aria-hidden="true">${[1, 2, 3, 4].map(i => `<i class="${i <= bars(d) ? 'f' : ''}"></i>`).join('')}</span>${d.signal_strength}` : '–'}</td><td class="c-upd">${ago(d.updated)}</td>
             <td class="act"><button class="icon-btn" data-open="${d.id}" title="${t('details')}" aria-label="${t('details')}: ${esc(d.name)}">${icon('details')}</button></td></tr>`).join('')}</tbody></table>

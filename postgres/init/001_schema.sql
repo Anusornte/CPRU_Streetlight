@@ -37,7 +37,7 @@ CREATE TABLE areas (
 
 CREATE TABLE devices (
     id              int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    serial          text UNIQUE CHECK (serial ~ '^[A-Za-z0-9]{32}$'),
+    serial          text NOT NULL UNIQUE CHECK (serial ~ '^[A-Za-z0-9]{32}$'),  -- the lamp's identity (Chaiyaphumi.md)
     imei            text UNIQUE CHECK (imei ~ '^[0-9]{15}$'),
     qr_code         text CHECK (qr_code ~ '^[0-9]{4}$'),            -- label on the pole; not unique (1765 is on two lights)
     name            text NOT NULL,
@@ -57,7 +57,7 @@ CREATE TABLE devices (
     last_checked_at timestamptz,                                   -- when we last asked the vendor
     created_at      timestamptz NOT NULL DEFAULT now(),
     removed_at      timestamptz,                                   -- history is kept; clear this to add it again
-    CHECK (num_nonnulls(serial, imei) > 0),                        -- the vendor uses the serial, MQTT the IMEI
+    CHECK (num_nonnulls(serial, imei) > 0),                        -- the vendor uses the serial, MQTT the IMEI (serial is required anyway)
     CHECK ((latitude IS NULL) = (longitude IS NULL))
 );
 CREATE UNIQUE INDEX devices_active_name ON devices (lower(name)) WHERE removed_at IS NULL;
@@ -89,6 +89,16 @@ CREATE TABLE readings (
     PRIMARY KEY (device_id, reported_at)
 );
 CREATE INDEX readings_time ON readings (reported_at);
+
+-- MQTT reports from an IMEI that no lamp has. A lamp needs a serial, so these are not added by themselves:
+-- they wait here, and move to readings when a lamp with that IMEI is added (trigger claim_unknown_reports).
+CREATE TABLE unknown_reports (
+    imei        text NOT NULL CHECK (imei ~ '^[0-9]{15}$'),
+    reported_at timestamptz NOT NULL,
+    data        jsonb NOT NULL,                                    -- as given to save_mqtt_reading
+    received_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (imei, reported_at)
+);
 
 -- Every action sent to a light. Also the audit log, so the app cannot delete rows.
 CREATE TABLE commands (
@@ -257,14 +267,15 @@ BEGIN
     RETURN FOUND;
 END $$;
 
--- Saves one decoded MQTT report. A lamp that is not in the list yet is added by its IMEI.
+-- Saves one decoded MQTT report. A report from an IMEI that no lamp has waits in unknown_reports.
 -- The names in d are the column names of readings. Returns true when it was a new reading.
 CREATE FUNCTION save_mqtt_reading(p_imei text, p_at timestamptz, d jsonb) RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE dev int;
 BEGIN
     SELECT id INTO dev FROM devices WHERE imei = p_imei;
     IF dev IS NULL THEN
-        INSERT INTO devices (imei, name) VALUES (p_imei, 'Lamp ' || p_imei) RETURNING id INTO dev;
+        INSERT INTO unknown_reports (imei, reported_at, data) VALUES (p_imei, p_at, d) ON CONFLICT DO NOTHING;
+        RETURN false;
     END IF;
     UPDATE devices SET
         source          = 'mqtt',
@@ -278,6 +289,21 @@ BEGIN
     ON CONFLICT DO NOTHING;
     RETURN FOUND;
 END $$;
+
+-- When a lamp gets an IMEI (added, or IMEI changed), its waiting reports move to readings.
+CREATE FUNCTION claim_unknown_reports() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE n int;
+BEGIN
+    IF NEW.imei IS NULL OR (TG_OP = 'UPDATE' AND NEW.imei IS NOT DISTINCT FROM OLD.imei) THEN
+        RETURN NULL;
+    END IF;
+    WITH u AS (DELETE FROM unknown_reports WHERE imei = NEW.imei RETURNING imei, reported_at, data)
+    SELECT count(save_mqtt_reading(u.imei, u.reported_at, u.data)) INTO n FROM u;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER claim_unknown_reports AFTER INSERT OR UPDATE OF imei ON devices
+    FOR EACH ROW EXECUTE FUNCTION claim_unknown_reports();
 
 -- ─── For the website ─────────────────────────────────────────────────────────
 -- Dashboard, device list, map and device details: every active light with its latest reading.

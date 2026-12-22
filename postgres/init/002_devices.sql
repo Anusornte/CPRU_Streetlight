@@ -1,5 +1,7 @@
 -- The 175 solar lights of Chaiyaphumi.md. Made by ../make_devices_sql.py, do not edit by hand.
--- Safe to run again: existing lights are not changed.
+-- Safe to run again. Lights are found by serial number: a light already in the database gets the
+-- IMEI, QR code, name, area and coordinates of Chaiyaphumi.md (website edits to these are overwritten).
+-- A removed light stays removed.
 \set ON_ERROR_STOP on
 BEGIN;
 CREATE TEMP TABLE import (serial text, imei text, qr_code text, name text, area text, latitude float8, longitude float8) ON COMMIT DROP;
@@ -183,5 +185,8 @@ INSERT INTO areas (name) SELECT DISTINCT area FROM import ORDER BY area ON CONFL
 INSERT INTO devices (serial, imei, qr_code, name, area_id, latitude, longitude)
 SELECT i.serial, i.imei, i.qr_code, i.name, a.id, i.latitude, i.longitude
 FROM import i JOIN areas a ON a.name = i.area ORDER BY i.name
-ON CONFLICT (serial) DO NOTHING;
+ON CONFLICT (serial) DO UPDATE SET imei = excluded.imei, qr_code = excluded.qr_code, name = excluded.name,
+    area_id = excluded.area_id, latitude = excluded.latitude, longitude = excluded.longitude
+WHERE (devices.imei, devices.qr_code, devices.name, devices.area_id, devices.latitude, devices.longitude)
+    IS DISTINCT FROM (excluded.imei, excluded.qr_code, excluded.name, excluded.area_id, excluded.latitude, excluded.longitude);
 COMMIT;

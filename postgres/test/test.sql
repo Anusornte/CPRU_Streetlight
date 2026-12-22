@@ -50,16 +50,23 @@ BEGIN
     SELECT count(*) INTO n FROM device_status WHERE id = dev2 AND battery_percent IS NULL;
     ASSERT n = 1, 'a light without readings is still listed';
 
-    -- MQTT lamps
-    ASSERT save_mqtt_reading('999999999999999', now() - interval '1 hour', '{"led_power":58.28,"battery_current_ma":-4750,"signal_strength":29,"warning_flags":8}');
+    -- MQTT lamps: a report from an IMEI that no lamp has waits until a lamp with that IMEI is added
+    ASSERT NOT save_mqtt_reading('999999999999999', now() - interval '1 hour', '{"led_power":58.28,"battery_current_ma":-4750,"signal_strength":29,"warning_flags":8}'), 'unknown IMEI: no reading yet';
+    ASSERT NOT save_mqtt_reading('999999999999999', now() - interval '3 days', '{"signal_strength":2}');
+    ASSERT NOT EXISTS (SELECT FROM devices WHERE imei = '999999999999999'), 'no lamp is added without a serial';
+    SELECT count(*) INTO n FROM unknown_reports WHERE imei = '999999999999999'; ASSERT n = 2, 'both reports wait';
+    PERFORM pg_temp.fails('INSERT INTO devices (name, imei) VALUES (''no serial'', ''999999999999999'')', 'null value in column "serial"');
+    INSERT INTO devices (serial, imei, name) VALUES ('MQTTmqttMQTTmqttMQTTmqttMQTTmqtt', '999999999999999', 'test 3');
+    SELECT count(*) INTO n FROM unknown_reports WHERE imei = '999999999999999'; ASSERT n = 0, 'adding the lamp takes its reports';
     SELECT * INTO e FROM device_status WHERE imei = '999999999999999';
-    ASSERT e.name = 'Lamp 999999999999999' AND e.source = 'mqtt' AND e.serial IS NULL AND e.is_online AND e.signal_strength = 29, 'a new lamp is added';
-    ASSERT e.battery_current_ma = -4750 AND e.warning_flags = 8 AND e.battery_percent IS NULL, 'its reading';
+    ASSERT e.source = 'mqtt' AND e.is_online AND e.signal_strength = 29, 'the lamp is online, got ' || row_to_json(e);
+    ASSERT e.battery_current_ma = -4750 AND e.warning_flags = 8 AND e.battery_percent IS NULL, 'its latest reading';
+    SELECT count(*) INTO n FROM readings WHERE device_id = e.id; ASSERT n = 2, 'both reports are readings';
     ASSERT NOT save_mqtt_reading('999999999999999', now() - interval '1 hour', '{"signal_strength":1}'), 'a repeat is ignored';
-    ASSERT save_mqtt_reading('999999999999999', now() - interval '3 days', '{"signal_strength":2}'), 'an older report is kept';
+    ASSERT save_mqtt_reading('999999999999999', now() - interval '2 days', '{"signal_strength":2}'), 'an older report is kept';
     SELECT * INTO e FROM device_status WHERE imei = '999999999999999';
     ASSERT e.is_online AND e.battery_current_ma = -4750, 'but does not replace the latest one';
-    PERFORM pg_temp.fails('INSERT INTO devices (name) VALUES (''no number'')', 'devices_check');
+    PERFORM pg_temp.fails('INSERT INTO devices (name) VALUES (''no number'')', 'null value in column "serial"');
 
     -- call limit
     FOR i IN 1..100 LOOP ASSERT try_use_api(dev, 'deviceStatus'), 'call ' || i; END LOOP;
