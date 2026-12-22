@@ -30,6 +30,12 @@
     users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a5.5 5.5 0 0 1 3.5 6"/>',
     signout: '<path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 8l-4 4 4 4M6 12h10"/>',
     check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', cross: '<path d="M6 6l12 12M18 6L6 18"/>',
+    // Device list actions, as in the SolarStreetLink draft
+    adjust: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 8h7.9M12 12h9M12 16h7.9"/>',
+    edit: '<path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19z"/>',
+    refresh: '<path d="M20 11a8 8 0 0 0-14-4.5L3 9M3 4v5h5M4 13a8 8 0 0 0 14 4.5l3-2.5M21 20v-5h-5"/>',
+    del: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
   };
   const icon = n => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${PATHS[n]}</svg>`;
 
@@ -221,6 +227,19 @@
   const kpi = (label, value, href, dot = '') => `<${href ? `a href="${href}"` : 'div'} class="kpi"><span>${dot}${label}</span><strong>${value}</strong></${href ? 'a' : 'div'}>`;
   const ratio = l => { const n = s => l.filter(d => d.state === s).length; return `<div class="ratio" aria-hidden="true"><i class="r-on" style="flex:${n('on')}"></i><i class="r-off" style="flex:${n('off')}"></i><i style="flex:${n('wait')}"></i></div>`; };
   const count = s => devices.filter(d => d.state === s).length;
+  // The five buttons of each row in the device list, as in the SolarStreetLink draft.
+  // A button the user may not use, or that needs an IMEI the lamp does not have, is shown disabled.
+  const ROW_ACTIONS = {
+    details: { label: 'details', ok: () => true, run: d => details(d) },
+    adjust: { label: 'lampSettings', ok: d => !!d.imei, run: d => settingsDialog(d) },
+    edit: { label: 'editLamp', ok: () => isAdmin(), run: d => lampDialog(d) },
+    refresh: { label: 'cmdRefresh', ok: d => !!d.imei && canControl(), run: async d => {
+      const r = await sendJson('POST', '/api/commands', { device_id: d.id, action: 'refresh' }).catch(() => ({ ok: false }));
+      toast(r.ok ? t('cmdQueued') : errorText(r));
+    } },
+    del: { label: 'delLamp', ok: () => isAdmin(), run: d => removeDialog(d) },
+  };
+  const rowActions = d => Object.entries(ROW_ACTIONS).map(([a, x]) => `<button class="icon-btn ${a === 'del' ? 'red' : ''}" data-act="${a}" data-id="${d.id}" title="${t(x.label)}" aria-label="${t(x.label)}: ${esc(d.name)}" ${x.ok(d) ? '' : 'disabled'}>${icon(a)}</button>`).join('');
   const openButtons = main => $$('[data-open]', main).forEach(b => (b.onclick = () => details(devices.find(d => d.id === +b.dataset.open))));
   let map, mapView, repaint = null;
 
@@ -251,7 +270,7 @@
     },
 
     devices(main) {
-      main.innerHTML = `${head('devices', t('liveDevSub'), isAdmin() ? `<button class="btn primary" id="add">${t('addLamp')}</button>` : '')}
+      main.innerHTML = `${head('devices', t('devSub'), isAdmin() ? `<button class="btn primary" id="add">${icon('plus')}${t('add')}</button>` : '')}
         <section class="card flush"><div class="filters"><input type="search" id="q" placeholder="${t('searchLive')}" aria-label="${t('searchLive')}" value="${esc(state.q)}">
           <select id="f-area" aria-label="${t('area')}"><option value="">${t('allAreas')}</option>${zones().map(z => `<option value="${esc(z || '-')}">${esc(areaName(z))}</option>`).join('')}</select>
           <select id="f-status" aria-label="${t('status')}"><option value="">${t('allStatus')}</option>${Object.entries(STATES).map(([s, [k]]) => `<option value="${s}">${t(k)}</option>`).join('')}</select></div><div id="list"></div></section>`;
@@ -262,13 +281,13 @@
           .sort((a, b) => (a.state === 'wait') - (b.state === 'wait') || byName(a, b));   // lamps with data first
         const pagesN = Math.max(1, Math.ceil(rows.length / PAGE)); state.page = Math.min(state.page, pagesN);
         const from = (state.page - 1) * PAGE;
-        $('#list').innerHTML = !rows.length ? `<div class="empty"><p>${t('none')}</p><button class="btn" id="clear">${t('clear')}</button></div>` : `<table class="devices"><thead><tr><th>${t('device')}</th><th>${t('idCol')}</th><th>${t('status')}</th><th>${t('battery')}</th><th>${t('signal')}</th><th>${t('updated')}</th><th class="act">${t('actions')}</th></tr></thead><tbody>
-          ${rows.slice(from, from + PAGE).map(d => `<tr><td class="c-name"><b>${esc(d.name)}</b><small>${esc(areaName(d.zone))}</small></td><td class="c-serial mono">${d.serial ? `<b title="${esc(d.serial)}">${esc(sn(d))}</b> ` : ''}${esc(d.imei || '')}</td><td class="c-status">${badge(d)}</td>
+        $('#list').innerHTML = !rows.length ? `<div class="empty"><p>${t('none')}</p><button class="btn" id="clear">${t('clear')}</button></div>` : `<table class="devices"><thead><tr><th>${t('device')}</th><th>${t('serial')}</th><th>${t('status')}</th><th>${t('battery')}</th><th>${t('signal')}</th><th>${t('updated')}</th><th class="act">${t('actions')}</th></tr></thead><tbody>
+          ${rows.slice(from, from + PAGE).map(d => `<tr><td class="c-name"><b>${esc(d.name)}</b><small>${esc(areaName(d.zone))}</small></td><td class="c-serial mono" title="${esc(d.serial || '')}">${esc(sn(d))}</td><td class="c-status">${badge(d)}</td>
             <td class="c-bat">${d.battery_percent !== null ? `<span class="meter ${d.battery_percent < 30 ? 'low' : ''}"><i style="width:${d.battery_percent}%"></i></span>${d.battery_percent}%` : unit(d.battery_voltage, 2, 'V')}</td>
             <td class="c-sig">${d.state === 'on' && d.signal_strength !== null ? `<span class="bars" aria-hidden="true">${[1, 2, 3, 4].map(i => `<i class="${i <= bars(d) ? 'f' : ''}"></i>`).join('')}</span>${d.signal_strength}` : '–'}</td><td class="c-upd">${ago(d.updated)}</td>
-            <td class="act"><button class="icon-btn" data-open="${d.id}" title="${t('details')}" aria-label="${t('details')}: ${esc(d.name)}">${icon('details')}</button></td></tr>`).join('')}</tbody></table>
+            <td class="act">${rowActions(d)}</td></tr>`).join('')}</tbody></table>
           <div class="pager"><span>${t('range', { a: from + 1, b: Math.min(from + PAGE, rows.length), n: rows.length })}</span><button class="btn" id="prev" ${state.page === 1 ? 'disabled' : ''}>${t('prev')}</button><span>${state.page} / ${pagesN}</span><button class="btn" id="next" ${state.page === pagesN ? 'disabled' : ''}>${t('next')}</button></div>`;
-        openButtons(main);
+        $$('[data-act]', main).forEach(b => (b.onclick = () => ROW_ACTIONS[b.dataset.act].run(devices.find(d => d.id === +b.dataset.id))));
         if ($('#clear')) $('#clear').onclick = () => { Object.assign(state, { q: '', area: '', status: '', page: 1 }); render(); };
         if ($('#prev')) { $('#prev').onclick = () => { state.page--; paint(); }; $('#next').onclick = () => { state.page++; paint(); }; }
       };
