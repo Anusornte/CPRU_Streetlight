@@ -108,7 +108,6 @@ CREATE TABLE commands (
     finished_at    timestamptz,
     CHECK (action <> 'dim' OR coalesce((params->>'power')::int BETWEEN 0 AND 100, false))
 );
-CREATE INDEX commands_device ON commands (device_id, created_at DESC);
 CREATE INDEX commands_open ON commands (created_at) WHERE status IN ('pending', 'sent');
 
 -- Alerts from the Node-RED Monitor tab: lamp offline or back online, warning raised or cleared.
