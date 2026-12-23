@@ -35,6 +35,7 @@ Object.assign(window.STRINGS, {
   areaHelp: ['Pick one or type a new area.', 'เลือกหรือพิมพ์ชื่อพื้นที่ใหม่'],
   imeiHelp: ['Optional. 15 digits. Needed for MQTT reports and light control.', 'ไม่บังคับ ตัวเลข 15 หลัก ใช้รับข้อมูลทาง MQTT และสั่งไฟ'],
   serialHelp32: ['Required. 32 letters and numbers, from the vendor app. The light\'s identity.', 'ต้องกรอก ตัวอักษรและตัวเลข 32 หลัก จากแอปผู้ผลิต ใช้ระบุตัวโคม'],
+  serialLocked: ['The light\'s identity. It cannot be changed.', 'ใช้ระบุตัวโคม แก้ไขไม่ได้'],
   coordHelp: ['Decimal degrees, for example 15.931646 and 102.005367.', 'องศาทศนิยม เช่น 15.931646 และ 102.005367'],
   required: ['Required.', 'ต้องกรอก'], imeiBad: ['Enter 15 digits.', 'กรอกตัวเลข 15 หลัก'],
   coordBad: ['Enter both, latitude -90 to 90 and longitude -180 to 180.', 'กรอกทั้งสองค่า ละติจูด -90 ถึง 90 ลองจิจูด -180 ถึง 180'],

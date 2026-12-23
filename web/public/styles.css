@@ -136,6 +136,7 @@ table { border-collapse: collapse; width: 100%; }
 .field { display: grid; gap: 5px; align-content: start; }
 .field > span:first-child { font-weight: 600; font-size: 14px; }
 .field small { color: var(--muted); }
+.field input[readonly] { background: var(--hover); cursor: not-allowed; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px 20px; }
 form#params { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
 fieldset.card { display: block; padding-top: 50px; position: relative; }

@@ -60,11 +60,15 @@
     return { ok: r.ok, status: r.status, ...data };
   };
   const toast = m => { const el = $('#toast'); (dlg.open ? dlg : document.body).append(el); el.textContent = m; el.classList.add('show'); clearTimeout(toast.id); toast.id = setTimeout(() => el.classList.remove('show'), 3500); };
-  const toDevice = d => ({
-    ...d, zone: d.area || '', updated: d.last_report_at ? +new Date(d.last_report_at) : null,
-    state: !d.last_report_at ? 'wait' : d.is_online ? 'on' : 'off',
-    warnings: names => names.filter((_, i) => (d.warning_flags >> i) & 1),
-  });
+  const ONLINE_FOR_MS = 65 * 60e3;
+  const toDevice = d => {
+    const updated = d.last_report_at ? +new Date(d.last_report_at) : null;
+    return {
+      ...d, zone: d.area || '', updated,
+      state: !updated ? 'wait' : d.is_online && Date.now() - updated <= ONLINE_FOR_MS ? 'on' : 'off',
+      warnings: names => names.filter((_, i) => (d.warning_flags >> i) & 1),
+    };
+  };
   // Repair orders come from server.js, which opens and raises them from the faults (see syncRepairs there).
   const toOrder = o => ({ ...o, code: 'RO-' + String(o.id).padStart(3, '0'), due: +new Date(o.due_at), open: o.lights.filter(l => !l.cleared) });
   async function load() {
@@ -76,6 +80,8 @@
       // last_checked_at changes with every message, also when nothing else did
       const json = JSON.stringify([data.devices, rep], (k, v) => (k === 'last_checked_at' ? undefined : v));
       if (json !== lastJson) { lastJson = json; devices = data.devices.map(toDevice); orders = rep.map(toOrder); return true; }
+      const recalculated = data.devices.map(toDevice);
+      if (devices && recalculated.some((d, i) => d.state !== devices[i]?.state)) { devices = recalculated; return true; }
     } catch (e) { if (e.message === 'signIn') return false; serverOk = false; }
     return before !== serverOk;
   }
@@ -100,7 +106,7 @@
   dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
   dlg.addEventListener('close', () => { document.body.append($('#tip')); dlg.innerHTML = ''; clearCharts(); if (stale) refresh(); });
 
-  // The serial number is the lamp's identity. Pages show its last 8 characters; search and the form use all 32.
+  // The serial number is the lamp's identity. Pages show its last 8 characters; search and the add form use all 32.
   const sn = d => (d.serial || '').slice(-8);
 
   // Device details, laid out as in the draft. Light control and lamp settings have their own dialogs (row buttons).
@@ -171,8 +177,8 @@
     openDialog(t(d ? 'editLamp' : 'addLamp'), `<form id="lamp" novalidate><div class="form-grid">
       ${field('name', t('name'), 'required maxlength="60"')}
       <label class="field"><span>${t('area')}</span><input name="area" list="area-list" value="${esc(v.zone || '')}" maxlength="40" autocomplete="off"><datalist id="area-list">${areas.map(a => `<option value="${esc(a)}">`).join('')}</datalist><small>${t('areaHelp')}</small></label>
-      ${field('serial', t('serial'), 'required maxlength="32" class="mono"', t('serialHelp32'))}
-      ${field('imei', 'IMEI', 'inputmode="numeric" maxlength="15" class="mono"', t('imeiHelp'))}
+      ${d ? `<label class="field"><span>${t('serial')}</span><input value="${esc(sn(d))}" title="${esc(d.serial)}" readonly class="mono"><small>${t('serialLocked')}</small></label>` : field('serial', t('serial'), 'required maxlength="32" class="mono"', t('serialHelp32'))}
+      ${v.imei ? '' : field('imei', 'IMEI', 'inputmode="numeric" maxlength="15" class="mono"', t('imeiHelp'))}
       ${field('latitude', t('lat'), 'inputmode="decimal"')}
       ${field('longitude', t('lng'), 'inputmode="decimal"', t('coordHelp'))}
       <label class="field wide"><span>${t('noteH')}</span><textarea name="note" rows="3" maxlength="1000">${esc(v.note || '')}</textarea></label>
@@ -185,8 +191,8 @@
       const val = Object.fromEntries(new FormData(f));
       const errs = {};
       if (!val.name.trim()) errs.name = t('required');
-      if (!val.serial.trim()) errs.serial = t('required');
-      else if (!/^[A-Za-z0-9]{32}$/.test(val.serial.trim())) errs.serial = t('serialBad', { n: val.serial.trim().length });
+      if (!d && !val.serial.trim()) errs.serial = t('required');
+      else if (!d && !/^[A-Za-z0-9]{32}$/.test(val.serial.trim())) errs.serial = t('serialBad', { n: val.serial.trim().length });
       if (val.imei && !/^\d{15}$/.test(val.imei.trim())) errs.imei = t('imeiBad');
       const lat = val.latitude.trim(), lng = val.longitude.trim();
       if ((lat === '') !== (lng === '') || (lat && !(Math.abs(+lat) <= 90)) || (lng && !(Math.abs(+lng) <= 180))) errs.longitude = t('coordBad');

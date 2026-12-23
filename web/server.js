@@ -50,16 +50,16 @@ const isId = v => /^\d{1,9}$/.test(v || '');
 class BadRequest extends Error {}
 
 // Checks the form of the add and edit dialogs. Returns the values for the devices table.
-// The serial number is required: it is the lamp's identity. The IMEI is only needed for MQTT reports and control.
+// The serial number is the lamp's identity: required for a new lamp, never changed by an edit. The IMEI is only needed for MQTT reports and control.
 // The QR code is not on the website any more; it comes from Chaiyaphumi.md and edits keep it.
-async function lampFields(b) {
+async function lampFields(b, isNew) {
   const text = (v, max) => { const s = typeof v === 'string' ? v.trim() : ''; if (s.length > max) throw new BadRequest('too long'); return s || null; };
   const f = {
     name: text(b.name, 60), serial: text(b.serial, 32), imei: text(b.imei, 15),
     note: text(b.note, 1000), area: text(b.area, 40),
   };
   if (!f.name) throw new BadRequest('name');
-  if (!f.serial || !/^[A-Za-z0-9]{32}$/.test(f.serial)) throw new BadRequest('serial');
+  if (isNew && !/^[A-Za-z0-9]{32}$/.test(f.serial || '')) throw new BadRequest('serial');
   if (f.imei && !/^\d{15}$/.test(f.imei)) throw new BadRequest('imei');
   const coord = (v, lim) => { if (v === '' || v === null || v === undefined) return null; const n = Number(v); if (!Number.isFinite(n) || Math.abs(n) > lim) throw new BadRequest('coordinates'); return n; };
   f.latitude = coord(b.latitude, 90); f.longitude = coord(b.longitude, 180);
@@ -73,6 +73,9 @@ async function lampFields(b) {
   return f;
 }
 const COLS = ['name', 'serial', 'imei', 'area_id', 'latitude', 'longitude', 'note'];
+const EDIT_COLS = COLS.filter(c => c !== 'serial');
+// An edit can fill in a missing IMEI but never changes or clears one: the form hides it.
+const EDIT_SET = EDIT_COLS.map((c, i) => (c === 'imei' ? `imei = COALESCE(imei, $${i + 2})` : `${c} = $${i + 2}`)).join(', ');
 
 // ─── Lamp settings, G7 registers 200-231 (G7_20230414_EN.md) ─────────────────
 // Only the lighting schedule can be changed from the website. Battery and LED current settings
@@ -434,7 +437,7 @@ const api = {
     return /^\d{15}$/.test(imei || '') ? (await db.query('SELECT at, event, detail FROM alarm_events WHERE imei = $1 ORDER BY at DESC LIMIT 50', [imei])).rows : null;
   },
   'POST /api/devices': async (q, body) => {
-    const f = await lampFields(body);
+    const f = await lampFields(body, true);
     const { rows } = await db.query(`INSERT INTO devices (${COLS.join(', ')}, edited_at) VALUES (${COLS.map((_, i) => '$' + (i + 1)).join(', ')}, now()) RETURNING id`, COLS.map(c => f[c]));
     log(`added ${f.name}`);
     return { id: rows[0].id };
@@ -442,8 +445,8 @@ const api = {
   'PUT /api/devices': async (q, body) => {
     const id = q.get('id');
     if (!isId(id)) return null;
-    const f = await lampFields(body);
-    const { rowCount } = await db.query(`UPDATE devices SET ${COLS.map((c, i) => `${c} = $${i + 2}`).join(', ')}, edited_at = now() WHERE id = $1 AND removed_at IS NULL`, [id, ...COLS.map(c => f[c])]);
+    const f = await lampFields(body, false);
+    const { rowCount } = await db.query(`UPDATE devices SET ${EDIT_SET}, edited_at = now() WHERE id = $1 AND removed_at IS NULL`, [id, ...EDIT_COLS.map(c => f[c])]);
     if (rowCount) log(`edited ${f.name}`);
     return rowCount ? { id: +id } : null;
   },

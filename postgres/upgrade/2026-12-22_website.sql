@@ -10,7 +10,8 @@ DROP VIEW IF EXISTS device_status;
 ALTER TABLE devices DROP COLUMN IF EXISTS photo;
 CREATE VIEW device_status AS
 SELECT d.id, d.name, d.serial, d.imei, d.qr_code, d.source, a.name AS area, d.latitude, d.longitude, d.map_url,
-       d.is_online, d.signal_strength, d.last_report_at, d.last_checked_at,
+       COALESCE(d.is_online AND d.last_report_at > now() - interval '65 minutes', false) AS is_online,
+       d.signal_strength, d.last_report_at, d.last_checked_at,
        (SELECT array_agg(f.reason ORDER BY f.reason) FROM faults f
          WHERE f.device_id = d.id AND f.cleared_at IS NULL) AS faults,
        r.is_lighting, r.battery_percent, r.battery_voltage, r.battery_current_ma, r.battery_power,
