@@ -296,7 +296,7 @@
       const attn = [...devices.filter(d => d.state === 'off').map(d => [d, badge(d), ago(d.updated)]),
         ...devices.filter(d => d.state === 'on' && d.warning_flags).map(d => [d, `<span class="badge warn">${esc(d.warnings(t('warnNames'))[0])}</span>`, unit(d.battery_voltage, 2, 'V')])];
       main.innerHTML = `${head('dashboard', t('dashSub'))}
-        <div class="kpis">${kpi(t('total'), num(devices.length), '#/devices?')}${kpi(t('online'), num(count('on')), '#/devices?status=on', '<i class="dot-on"></i>')}${kpi(t('offline'), num(count('off')), '#/devices?status=off', '<i class="dot-off"></i>')}${kpi(t('lit'), num(lit), '')}</div>
+        <div class="kpis five">${kpi(t('total'), num(devices.length), '#/devices?')}${kpi(t('online'), num(count('on')), '#/devices?status=on', '<i class="dot-on"></i>')}${kpi(t('offline'), num(count('off')), '#/devices?status=off', '<i class="dot-off"></i>')}${kpi(t('noData'), num(count('wait')), '#/devices?status=wait', '<i class="dot-wait"></i>')}${kpi(t('lit'), num(lit), '')}</div>
         <section class="card"><h2>${t('repOpen')}</h2><div class="tiers">${levelTiles('a')}</div></section>
         <div class="dash">
           <section class="card map-card"><h2>${t('locations')}</h2><div id="map"></div>${miss ? `<p class="foot">${t('noCoords', { n: miss })}</p>` : ''}</section>
