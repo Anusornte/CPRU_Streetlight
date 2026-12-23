@@ -190,6 +190,23 @@ CREATE TABLE repair_order_events (
 );
 CREATE INDEX repair_order_events_order ON repair_order_events (repair_order_id, at);
 
+-- The conditions of the three levels, set by an admin on the Repairs page.
+CREATE TABLE repair_rules (
+    id          int PRIMARY KEY DEFAULT 1 CHECK (id = 1),          -- always one row
+    level2_from int NOT NULL DEFAULT 3 CHECK (level2_from >= 2),   -- faulty lights in an area; fewer = level 1
+    level3_from int NOT NULL DEFAULT 6 CHECK (level3_from <= 1000),
+    days1       int NOT NULL DEFAULT 30 CHECK (days1 BETWEEN 1 AND 365),
+    days2       int NOT NULL DEFAULT 15 CHECK (days2 BETWEEN 1 AND 365),
+    days3       int NOT NULL DEFAULT 5  CHECK (days3 BETWEEN 1 AND 365),
+    working1    boolean NOT NULL DEFAULT true,                     -- count working days only (Monday to Friday)
+    working2    boolean NOT NULL DEFAULT false,
+    working3    boolean NOT NULL DEFAULT false,
+    updated_at  timestamptz,
+    updated_by  int REFERENCES users,
+    CHECK (level3_from > level2_from)
+);
+INSERT INTO repair_rules DEFAULT VALUES;
+
 -- ─── Repair order rules ──────────────────────────────────────────────────────
 CREATE FUNCTION repair_order_rules() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

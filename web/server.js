@@ -120,13 +120,22 @@ async function newSettings(deviceId, values) {
 // ─── Repair orders: the Tiered Response System of the draft (repairs.js) ─────
 // A light that reported before and has been silent for 24 hours is faulty (faults table). The faulty lights
 // of one area share one open repair order; a light without an area gets its own. Its level:
-//   1-2 lights -> level 1, within 30 working days;  3-5 lights, or 3 in a line -> level 2, 15 days;
-//   more than 5 -> level 3, 5 days.
+//   depends on the number of lights and has a time limit, both set by an admin (repair_rules table).
+//   At first: 1-2 lights -> level 1, 30 working days;  3-5 -> level 2, 15 days;  more -> level 3, 5 days.
+//   3 lights in a line are always at least level 2.
 // The database never lowers a level and only brings a due date forward. An order nobody has taken on yet
 // closes by itself when all its lights report again; after that, people move it on from the Repairs page.
 const DAY = 864e5, LINE_GAP_M = 40, LINE_LENGTH = 3;   // draft assumption: faulty lights this close together form a line
 const STATUSES = ['order', 'checkin', 'repair', 'accept', 'done'];
-const levelByCount = n => (n > 5 ? 3 : n >= 3 ? 2 : 1);
+const RULE_FIELDS = ['level2_from', 'level3_from', 'days1', 'days2', 'days3', 'working1', 'working2', 'working3'];
+const repairRules = async (c = db) => (await c.query(`SELECT ${RULE_FIELDS.join(', ')} FROM repair_rules`)).rows[0];
+function checkRules(b) {
+  const whole = (k, min, max) => { if (!Number.isInteger(b[k]) || b[k] < min || b[k] > max) throw new BadRequest(k); };
+  whole('level2_from', 2, 999); whole('level3_from', b.level2_from + 1, 1000);
+  for (const l of [1, 2, 3]) { whole('days' + l, 1, 365); if (typeof b['working' + l] !== 'boolean') throw new BadRequest('working' + l); }
+  return RULE_FIELDS.map(k => b[k]);
+}
+const levelByCount = (n, rules) => (n >= rules.level3_from ? 3 : n >= rules.level2_from ? 2 : 1);
 // Skips Saturdays and Sundays (the container runs in Asia/Bangkok). Thai public holidays are not included.
 function addWorkingDays(ts, days) {
   if (!Number.isFinite(ts)) throw new Error('addWorkingDays: not a time');
@@ -134,7 +143,7 @@ function addWorkingDays(ts, days) {
   while (days > 0) { d.setDate(d.getDate() + 1); if (d.getDay() % 6) days--; }
   return +d;
 }
-const deadline = (level, ts) => (level === 1 ? addWorkingDays(ts, 30) : ts + (level === 2 ? 15 : 5) * DAY);
+const deadline = (level, ts, rules) => (rules['working' + level] ? addWorkingDays(ts, rules['days' + level]) : ts + rules['days' + level] * DAY);
 function metres(a, b) {
   const k = Math.PI / 180, x = (b.lng - a.lng) * k * Math.cos(((a.lat + b.lat) / 2) * k), y = (b.lat - a.lat) * k;
   return Math.hypot(x, y) * 6371000;
@@ -153,15 +162,15 @@ function lineTimes(faulty) {
   return out;
 }
 // Replays the faults in time order: the level a group has reached, and its due date.
-function assess(lights, lines) {
+function assess(lights, lines, rules) {
   const lineAt = Math.min(...lights.map(d => lines.get(d.id) ?? Infinity));
   const times = [...new Set([...lights.map(d => d.at), ...(lineAt < Infinity ? [lineAt] : [])])].sort((a, b) => a - b);
   let level = 0, due = Infinity;
   for (const at of times) {
     const n = lights.filter(d => d.at <= at).length;
     if (!n) continue;
-    const next = Math.max(levelByCount(n), at >= lineAt ? 2 : 1);
-    if (next > level) { level = next; due = Math.min(due, deadline(level, at)); }
+    const next = Math.max(levelByCount(n, rules), at >= lineAt ? 2 : 1);
+    if (next > level) { level = next; due = Math.min(due, deadline(level, at, rules)); }
   }
   return { level, due };
 }
@@ -177,11 +186,11 @@ async function syncRepairs() {
       ON CONFLICT (device_id, reason) WHERE cleared_at IS NULL DO NOTHING`);
     const { rows } = await c.query(`SELECT f.id AS fault, extract(epoch FROM f.detected_at)::float8 * 1000 AS at, d.id, d.name, d.area_id, d.latitude AS lat, d.longitude AS lng
       FROM faults f JOIN devices d ON d.id = f.device_id WHERE f.cleared_at IS NULL`);
-    const lines = lineTimes(rows), groups = new Map();
+    const rules = await repairRules(c), lines = lineTimes(rows), groups = new Map();
     for (const r of rows) { const k = r.area_id ? 'a' + r.area_id : 'd' + r.id; groups.set(k, [...(groups.get(k) || []), r]); }
     for (const lights of groups.values()) {
       const area = lights[0].area_id, device = area ? null : lights[0].id;
-      const { level, due } = assess(lights, lines);
+      const { level, due } = assess(lights, lines, rules);
       let o = (await c.query(`SELECT id, level FROM repair_orders WHERE status <> 'done' AND ${area ? 'area_id' : 'device_id'} = $1`, [area || device])).rows[0];
       if (!o) {
         o = (await c.query('INSERT INTO repair_orders (area_id, device_id, level, due_at) VALUES ($1, $2, $3, $4) RETURNING id, level', [area, device, level, new Date(due)])).rows[0];
@@ -276,7 +285,7 @@ const activeAdmins = async (exceptId = 0) => +(await db.query("SELECT count(*) F
 // Who may use a route. Not listed: any signed-in user.
 const PUBLIC = new Set(['GET /api/session', 'POST /api/login', 'POST /api/logout', 'POST /api/setup']);
 const OPERATOR = new Set(['POST /api/commands', 'POST /api/repairs/next']);   // admin too
-const ADMIN = new Set(['POST /api/devices', 'PUT /api/devices', 'DELETE /api/devices', 'GET /api/users', 'POST /api/users', 'PUT /api/users', 'POST /api/users/password']);
+const ADMIN = new Set(['POST /api/devices', 'PUT /api/devices', 'DELETE /api/devices', 'GET /api/users', 'POST /api/users', 'PUT /api/users', 'POST /api/users/password', 'PUT /api/repairs/rules']);
 
 const api = {
   // ── sign-in ──
@@ -408,6 +417,14 @@ const api = {
 
   // ── repair orders ──
   'GET /api/repairs': async () => (await db.query(REPAIRS)).rows,
+  'GET /api/repairs/rules': async () => repairRules(),
+  // Used for new orders and when an order rises a level; dates already given stay.
+  'PUT /api/repairs/rules': async (q, b, ctx) => {
+    const values = checkRules(b);
+    await db.query(`UPDATE repair_rules SET ${RULE_FIELDS.map((k, i) => `${k} = $${i + 1}`).join(', ')}, updated_at = now(), updated_by = $${RULE_FIELDS.length + 1}`, [...values, ctx.user.id]);
+    log(`${ctx.user.email} set the repair conditions: ${RULE_FIELDS.map((k, i) => `${k}=${values[i]}`).join(' ')}`);
+    return repairRules();
+  },
   // Moves an order one step on: order -> checkin -> repair -> accept -> done. "from" is the step the person saw,
   // so two people pressing at once do not skip a step.
   'POST /api/repairs/next': async (q, b, ctx) => {

@@ -41,7 +41,7 @@
   const icon = n => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${PATHS[n]}</svg>`;
 
   // ---------- Data ----------
-  let devices = null, orders = [], serverOk = true, lastJson = '', user = null, firstRun = false;
+  let devices = null, orders = [], rules = null, serverOk = true, lastJson = '', user = null, firstRun = false;
   const isAdmin = () => user?.role === 'admin';
   const canControl = () => ['admin', 'operator'].includes(user?.role);   // viewer: monitor only
   // Signed out (session ended, switched off by an admin): back to the sign-in page.
@@ -75,11 +75,11 @@
     if (!user) return false;
     const before = serverOk;
     try {
-      const [data, rep] = await Promise.all([getJson('/api/devices'), getJson('/api/repairs')]);
+      const [data, rep, ru] = await Promise.all([getJson('/api/devices'), getJson('/api/repairs'), getJson('/api/repairs/rules')]);
       serverOk = true;
       // last_checked_at changes with every message, also when nothing else did
-      const json = JSON.stringify([data.devices, rep], (k, v) => (k === 'last_checked_at' ? undefined : v));
-      if (json !== lastJson) { lastJson = json; devices = data.devices.map(toDevice); orders = rep.map(toOrder); return true; }
+      const json = JSON.stringify([data.devices, rep, ru], (k, v) => (k === 'last_checked_at' ? undefined : v));
+      if (json !== lastJson) { lastJson = json; devices = data.devices.map(toDevice); orders = rep.map(toOrder); rules = ru; return true; }
       const recalculated = data.devices.map(toDevice);
       if (devices && recalculated.some((d, i) => d.state !== devices[i]?.state)) { devices = recalculated; return true; }
     } catch (e) { if (e.message === 'signIn') return false; serverOk = false; }
@@ -256,11 +256,37 @@
   const day = ts => date(ts, { day: 'numeric', month: 'short', year: 'numeric' });
   const dueText = o => (o.status === 'done' ? t('closedOn', { d: day(o.closed_at) }) : t(o.due < Date.now() ? 'overdue' : 'due', { d: day(o.due) }));
   const lightCount = o => (o.status === 'done' ? new Set(o.lights.map(l => l.id)).size : o.open.length);
+  // The conditions of a level in words, from the settings (rulesDialog).
+  const span = (a, b) => (a === b ? `${a}` : `${a}–${b}`);
+  const one = s => s.replace(/(^|\s)1 ((?:working )?(?:day|light))s\b/, (_, a, w) => `${a}1 ${w}`);   // English: 1 day, 1 light
+  const condText = (l, r = rules) => one(l === 1 ? t('cond1', { n: span(1, r.level2_from - 1) }) : l === 2 ? t('cond2', { n: span(r.level2_from, r.level3_from - 1) }) : t('cond3', { n: r.level3_from - 1 }));
+  const limText = l => one(t(rules['working' + l] ? 'limWork' : 'limDays', { n: rules['days' + l] }));
   const levelTiles = tag => [1, 2, 3].map(l => {
     const n = openOrders().filter(o => o.level === l).length;
-    return tag === 'a' ? `<a class="tier lv${l}" href="#/repairs?level=${l}"><b>${t('level' + l)}</b><strong>${n}</strong><span>${t('lim' + l)}</span></a>`
-      : `<button class="tier lv${l}" data-level="${l}" aria-pressed="${state.level === l}"><b>${t('level' + l)}</b><strong>${n}</strong><span>${t('cond' + l)}</span><span>${t('act' + l)}</span><em>${t('lim' + l)}</em></button>`;
+    return tag === 'a' ? `<a class="tier lv${l}" href="#/repairs?level=${l}"><b>${t('level' + l)}</b><strong>${n}</strong><span>${limText(l)}</span></a>`
+      : `<button class="tier lv${l}" data-level="${l}" aria-pressed="${state.level === l}"><b>${t('level' + l)}</b><strong>${n}</strong><span>${condText(l)}</span><span>${t('act' + l)}</span><em>${limText(l)}</em></button>`;
   }).join('');
+  // The three sets of conditions (admin): from how many faulty lights a level starts, and its time limit.
+  function rulesDialog() {
+    const numIn = (k, label, min, max) => `<label class="field"><span>${label}</span><input type="number" name="${k}" value="${rules[k]}" min="${min}" max="${max}" step="1" required inputmode="numeric"><small class="error" data-err="${k}"></small></label>`;
+    const set = l => `<fieldset class="rule lv${l}"><legend>${t('level' + l)}</legend>
+      ${l === 1 ? `<div class="field"><span>${t('ruleLights')}</span><output id="rule1"></output></div>` : numIn(`level${l}_from`, t('ruleFrom'), l, 1000)}
+      ${numIn('days' + l, t('ruleDays'), 1, 365)}
+      <label class="field"><span>${t('ruleCount')}</span><select name="working${l}"><option value="">${t('ruleAll')}</option><option value="1" ${rules['working' + l] ? 'selected' : ''}>${t('ruleWork')}</option></select></label>
+      ${l === 2 ? `<small>${t('ruleLine')}</small>` : ''}</fieldset>`;
+    openDialog(t('ruleH'), `<form id="rf" novalidate><div class="rules">${[1, 2, 3].map(set).join('')}</div><p class="foot">${t('ruleNote')}</p><p class="error" id="form-err"></p></form>`,
+      `<button class="btn primary" form="rf" id="ok">${t('saveLamp')}</button>`);
+    const f = $('#rf'), first = () => { const n = +f.elements.level2_from.value; $('#rule1').textContent = Number.isInteger(n) && n > 1 ? span(1, n - 1) : '–'; };
+    f.elements.level2_from.oninput = first; first();
+    const body = val => Object.fromEntries(Object.entries(val).map(([k, v]) => [k, k.startsWith('working') ? v === '1' : v.trim() === '' ? null : Number(v)]));
+    dialogForm(f, val => {
+      const b = body(val), errs = {}, bad = (k, min, max) => !Number.isInteger(b[k]) || b[k] < min || b[k] > max;
+      if (bad('level2_from', 2, 999)) errs.level2_from = t('ruleRange', { a: 2, b: 999 });
+      else if (bad('level3_from', b.level2_from + 1, 1000)) errs.level3_from = t('ruleRange', { a: b.level2_from + 1, b: 1000 });
+      for (const l of [1, 2, 3]) if (bad('days' + l, 1, 365)) errs['days' + l] = t('ruleRange', { a: 1, b: 365 });
+      return errs;
+    }, val => sendJson('PUT', '/api/repairs/rules', body(val)), async () => { dlg.close(); await load(); render(); toast(t('ruleSaved')); });
+  }
   function orderDialog(o) {
     const when = ts => date(ts, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     openDialog(`${o.code}: ${o.area}`, `<div class="order-top">${levelBadge(o.level)}<span>${t('st_' + o.status)}</span><span>${dueText(o)}</span></div>
@@ -350,10 +376,11 @@
     repairs(main) {
       const list = orders.filter(o => (o.status === 'done') === state.done && (!state.level || o.level === state.level))
         .sort((a, b) => (state.done ? +new Date(b.closed_at) - +new Date(a.closed_at) : b.level - a.level || a.due - b.due));
-      main.innerHTML = `${head('repairs', t('repSub'), `<div class="segment" role="group" aria-label="${t('status')}"><button data-done="" aria-pressed="${!state.done}">${t('stAll')}</button><button data-done="1" aria-pressed="${state.done}">${t('st_done')}</button></div>`)}
+      main.innerHTML = `${head('repairs', t('repSub'), `<div class="segment" role="group" aria-label="${t('status')}"><button data-done="" aria-pressed="${!state.done}">${t('stAll')}</button><button data-done="1" aria-pressed="${state.done}">${t('st_done')}</button></div>${isAdmin() ? `<button class="btn" id="rules">${icon('settings')}${t('ruleBtn')}</button>` : ''}`)}
         <div class="tiers full">${levelTiles('button')}</div>
         <section class="card flush">${list.length ? `<ul class="orders">${list.map(o => `<li><div class="o-main"><b>${esc(o.area)}</b><small>${o.code} · ${t('nLights', { n: lightCount(o) })}</small></div>${levelBadge(o.level)}<span class="o-st">${t('st_' + o.status)}</span><span class="o-due ${o.status !== 'done' && o.due < Date.now() ? 'error' : ''}">${dueText(o)}</span><button class="btn" data-o="${o.id}" aria-label="${t('viewOrder')} ${o.code}">${t('viewOrder')}</button></li>`).join('')}</ul>` : `<p class="empty">${t('noOrders')}</p>`}</section>
         <p class="foot">${t('repRule')}</p>`;
+      if ($('#rules')) $('#rules').onclick = rulesDialog;
       const refocus = s => { render(); $(s)?.focus(); };
       $$('[data-level]', main).forEach(b => (b.onclick = () => { const l = +b.dataset.level; state.level = state.level === l ? 0 : l; refocus(`[data-level="${l}"]`); }));
       $$('[data-done]', main).forEach(b => (b.onclick = () => { state.done = !!b.dataset.done; refocus(`[data-done="${b.dataset.done}"]`); }));

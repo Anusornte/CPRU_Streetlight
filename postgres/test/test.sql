@@ -110,6 +110,13 @@ BEGIN
     INSERT INTO repair_orders (area_id, level, due_at) VALUES (ar, 1, now());
     PERFORM pg_temp.fails('INSERT INTO repair_order_events (repair_order_id, level, status, due_at) VALUES (1, 1, ''x'', now())', 'permission denied');
 
+    -- repair level conditions: one row, levels in order
+    SELECT count(*) INTO n FROM repair_rules; ASSERT n = 1, 'one row of repair rules';
+    UPDATE repair_rules SET level2_from = 4, level3_from = 8, days1 = 20;
+    PERFORM pg_temp.fails('UPDATE repair_rules SET level3_from = level2_from', 'repair_rules_check');
+    PERFORM pg_temp.fails('UPDATE repair_rules SET days2 = 0', 'repair_rules_days2_check');
+    PERFORM pg_temp.fails('INSERT INTO repair_rules (id) VALUES (2)', 'permission denied');
+
     -- users
     PERFORM pg_temp.fails('INSERT INTO users (email, password_hash) VALUES (''a@b.co'', ''plain'')', 'users_password_hash_check');
     PERFORM pg_temp.fails('INSERT INTO users (email, password_hash) VALUES (''A@b.co'', ''$x'')', 'users_email_check');

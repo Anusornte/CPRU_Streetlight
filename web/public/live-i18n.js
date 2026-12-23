@@ -97,6 +97,12 @@ Object.assign(window.STRINGS, {
   set_dusk_V: ['Light-on solar voltage', 'แรงดันแผงที่เริ่มเปิดไฟ'], set_led_mA: ['LED current', 'กระแส LED'],
   ch_normal: ['Normal', 'ปกติ'], ch_motion: ['Motion sensor', 'เซนเซอร์ตรวจจับคน'], ch_on: ['On', 'เปิด'], ch_off: ['Off', 'ปิด'],
   // Repairs, device control and analytics as in the draft (CPRU)
+  ruleBtn: ['Set conditions', 'ตั้งเงื่อนไข'], ruleH: ['Repair level conditions', 'เงื่อนไขระดับงานซ่อม'], ruleSaved: ['Conditions saved', 'บันทึกเงื่อนไขแล้ว'],
+  ruleLights: ['Faulty lights in an area', 'จำนวนโคมเสียในพื้นที่'], ruleFrom: ['From how many faulty lights', 'เริ่มที่โคมเสีย (ต้น)'],
+  ruleDays: ['Repair within (days)', 'ซ่อมให้เสร็จภายใน (วัน)'], ruleCount: ['Count', 'นับแบบ'], ruleAll: ['Every day', 'ทุกวัน'], ruleWork: ['Working days (Mon–Fri)', 'วันทำการ (จันทร์–ศุกร์)'],
+  ruleLine: ['3 faulty lights in a line are always at least level 2.', 'โคมเสีย 3 ต้นติดกันเป็นแนว ถือเป็นระดับ 2 ขึ้นไปเสมอ'],
+  ruleRange: ['Enter a whole number from {a} to {b}.', 'กรอกจำนวนเต็ม {a} ถึง {b}'],
+  ruleNote: ['Used for new orders, and for open orders when they rise a level. An open order can rise within 5 minutes of saving; its level never drops, and its due date only changes if it rises.', 'ใช้กับใบงานใหม่ และใบงานที่เปิดอยู่เมื่อเลื่อนระดับขึ้น ใบงานที่เปิดอยู่อาจเลื่อนระดับภายใน 5 นาทีหลังบันทึก ระดับไม่ลดลง และวันครบกำหนดเปลี่ยนเฉพาะเมื่อเลื่อนระดับ'],
   repRule: ['A light that reported before counts as faulty after 24 hours without a report. Orders are checked every 5 minutes; one nobody has taken on closes by itself when all its lights report again.',
     'โคมที่เคยส่งข้อมูลจะนับว่าเสียเมื่อไม่ส่งข้อมูลเกิน 24 ชั่วโมง ระบบตรวจใบงานทุก 5 นาที ใบงานที่ยังไม่มีผู้รับจะปิดเองเมื่อโคมทุกดวงกลับมาส่งข้อมูล'],
   closedOn: ['Completed {d}', 'เสร็จเมื่อ {d}'], fFixed: ['Reporting again since {d}', 'กลับมาส่งข้อมูลตั้งแต่ {d}'], bySystem: ['Automatic', 'ระบบอัตโนมัติ'],
