@@ -5,7 +5,7 @@ Object.assign(window.STRINGS, {
   liveNoMqtt: ['Not connected to MQTT. New reports are not arriving.', 'ไม่ได้เชื่อมต่อ MQTT ข้อมูลใหม่จะไม่เข้ามา'],
   liveNoServer: ['The server or database does not answer. Values shown may be old.', 'เซิร์ฟเวอร์หรือฐานข้อมูลไม่ตอบสนอง ค่าที่แสดงอาจเก่า'],
   loading: ['Loading…', 'กำลังโหลด…'],
-  noData: ['No data yet', 'ยังไม่มีข้อมูล'],
+  noData: ['No data', 'ยังไม่มีข้อมูล'],
   noDataHelp: ['Lights without data have not sent anything to this MQTT server.', 'โคมที่ยังไม่มีข้อมูล ยังไม่เคยส่งข้อมูลมาที่ MQTT นี้'],
   noReadings: ['No readings in this period.', 'ไม่มีข้อมูลในช่วงเวลานี้'],
   noReports: ['No lamp is reporting yet.', 'ยังไม่มีโคมส่งข้อมูล'],

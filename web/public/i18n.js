@@ -12,7 +12,7 @@ window.STRINGS = {
   dashSub: ['Current state of your street light network', 'ภาพรวมสถานะปัจจุบันของไฟถนนทั้งหมด'],
   devSub: ['Find, check and control each light', 'ค้นหา ตรวจสอบ และควบคุมไฟแต่ละดวง'],
   anaSub: ['Energy and battery performance', 'ข้อมูลพลังงานและแบตเตอรี่'],
-  total: ['Total devices', 'อุปกรณ์ทั้งหมด'], online: ['Online', 'ออนไลน์'], offline: ['Offline', 'ออฟไลน์'], lit: ['Lights on now', 'ไฟที่เปิดอยู่'],
+  total: ['Total devices', 'อุปกรณ์ทั้งหมด'], online: ['Online', 'ออนไลน์'], offline: ['Offline', 'ออฟไลน์'], lit: ['Lights ON', 'ไฟที่เปิดอยู่'],
   lowBattery: ['Low battery', 'แบตเตอรี่ต่ำ'],
   locations: ['Device locations', 'ตำแหน่งอุปกรณ์'], noCoords: ['{n} devices have no coordinates and are not on the map.', 'มีอุปกรณ์ {n} เครื่องที่ไม่มีพิกัด จึงไม่แสดงบนแผนที่'],
   mapFail: ['The map needs an internet connection. Check your connection and reload.', 'แผนที่ต้องใช้อินเทอร์เน็ต กรุณาตรวจสอบการเชื่อมต่อแล้วโหลดใหม่'],
