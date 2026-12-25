@@ -125,8 +125,13 @@ const fromRegister = (f, raw) => (f.choices ? raw : Math.round(raw / f.scale * 1
 async function newSettings(deviceId, values) {
   const row = (await db.query("SELECT registers FROM device_settings WHERE device_id = $1 AND read_at > now() - interval '1 day'", [deviceId])).rows[0];
   if (!row) throw new BadRequest('readFirst');
+  const params = changeSettings(row.registers, values);
+  if (!Object.keys(params.changes).length) throw new BadRequest('noChange');
+  return params;
+}
+function changeSettings(registers, values) {
   if (!values || typeof values !== 'object') throw new BadRequest('values');
-  const regs = [...row.registers], changes = {};
+  const regs = [...registers], changes = {};
   for (const [key, v] of Object.entries(values)) {
     const f = SETTINGS.find(x => x.key === key && x.edit);
     if (!f || typeof v !== 'number' || !Number.isFinite(v)) throw new BadRequest(key);
@@ -134,9 +139,68 @@ async function newSettings(deviceId, values) {
     const raw = Math.round(v * f.scale);
     if (regs[f.reg - 200] !== raw) { regs[f.reg - 200] = raw; changes[key] = v; }
   }
-  if (!Object.keys(changes).length) throw new BadRequest('noChange');
   return { registers: regs, changes };
 }
+
+// ─── The same lighting values to many lamps (Settings page) ──────────────────
+// Each lamp: read its settings, write them back with the changed values, read again and compare. So every lamp keeps its own
+// battery and LED values. Lamps go one by one until the first change is proven, then BATCH_LANES at a time.
+// A refused or wrong write stops the batch. It lives in memory: a restart of the website ends it (the commands stay in the table).
+const BATCH_LANES = 5;
+let batch = null;   // { user, at, values, finished, stop, halted, proven, lamps: [{ id, name, state }] }
+const pause = ms => new Promise(ok => setTimeout(ok, ms));
+// Sends one command through the commands table and returns its finished row.
+async function runCommand(id, userId, action, params = {}) {
+  for (let n = 0; n < 130; n++) {                                       // one at a time for each lamp
+    const { rows } = await db.query(`INSERT INTO commands (device_id, user_id, action, params) SELECT $1, $2, $3, $4
+      WHERE NOT EXISTS (SELECT FROM commands WHERE device_id = $1 AND status IN ('pending', 'sent') AND created_at > now() - interval '2 minutes') RETURNING id`, [id, userId, action, params]);
+    if (rows.length) {
+      for (let m = 0; m < 270; m++) {
+        await pause(1000);
+        const c = (await db.query('SELECT status, result FROM commands WHERE id = $1', [rows[0].id])).rows[0];
+        if (!['pending', 'sent'].includes(c.status)) return c;
+      }
+      return { status: 'failed' };
+    }
+    await pause(1000);
+  }
+  return { status: 'failed' };
+}
+async function readRegisters(id, userId) {
+  const c = await runCommand(id, userId, 'refresh_params'), regs = c.result?.raw_200_231;
+  return c.status === 'confirmed' && Array.isArray(regs) && regs.length === SETTINGS.length ? regs : null;
+}
+// ok | same (nothing to change) | noAnswer (not changed) | unsure (sent, but not checked) | refused | wrong | stopped
+async function batchLamp(b, lamp) {
+  lamp.state = 'reading';
+  const before = await readRegisters(lamp.id, b.user.id);
+  if (!before) return 'noAnswer';
+  const params = changeSettings(before, b.values);
+  if (!Object.keys(params.changes).length) return 'same';
+  if (b.stop) return 'stopped';
+  lamp.state = 'writing';
+  const sent = await runCommand(lamp.id, b.user.id, 'set_params', params);
+  if (sent.result?.outcome === 'REFUSED') return 'refused';
+  lamp.state = 'checking';
+  const after = await readRegisters(lamp.id, b.user.id);
+  if (!after) return 'unsure';
+  return after.every((v, i) => v === params.registers[i]) ? 'ok' : after.every((v, i) => v === before[i]) ? 'refused' : 'wrong';
+}
+async function runBatch(b) {
+  const left = [...b.lamps];
+  const next = async () => {
+    const lamp = left.shift();
+    try { lamp.state = await batchLamp(b, lamp); } catch (e) { log('settings batch:', lamp.name, e.message); lamp.state = lamp.state === 'reading' ? 'noAnswer' : 'unsure'; }
+    if (lamp.state === 'ok') b.proven = true;
+    if (['refused', 'wrong'].includes(lamp.state) || (lamp.state === 'unsure' && !b.proven)) b.stop = b.halted = true;
+  };
+  while (left.length && !b.stop && !b.proven) await next();
+  await Promise.all(Array.from({ length: BATCH_LANES }, async () => { while (left.length && !b.stop) await next(); }));
+  for (const lamp of left) lamp.state = 'stopped';
+  b.finished = Date.now();
+  log(`settings batch of ${b.user.email} finished:`, JSON.stringify(b.lamps.reduce((n, l) => ({ ...n, [l.state]: (n[l.state] || 0) + 1 }), {})));
+}
+const batchView = b => ({ batch: b && { by: b.user.name, at: b.at, values: b.values, finished: b.finished, stopping: b.stop && !b.finished, halted: b.halted, proven: b.proven, lamps: b.lamps } });
 
 // ─── Repair orders: the Tiered Response System of the draft (repairs.js) ─────
 // A light that reported before and has been silent for 24 hours is faulty (faults table). The faulty lights
@@ -306,7 +370,7 @@ const activeAdmins = async (exceptId = 0) => +(await db.query("SELECT count(*) F
 
 // Who may use a route. Not listed: any signed-in user.
 const PUBLIC = new Set(['GET /api/session', 'POST /api/login', 'POST /api/logout', 'POST /api/setup']);
-const OPERATOR = new Set(['POST /api/commands', 'POST /api/repairs/next']);   // admin too
+const OPERATOR = new Set(['POST /api/commands', 'GET /api/settings/all', 'GET /api/settings/batch', 'POST /api/settings/batch', 'POST /api/settings/stop', 'POST /api/repairs/next']);   // admin too
 const ADMIN = new Set(['POST /api/devices', 'PUT /api/devices', 'DELETE /api/devices', 'GET /api/users', 'POST /api/users', 'PUT /api/users', 'POST /api/users/password', 'PUT /api/repairs/rules']);
 
 const api = {
@@ -435,6 +499,33 @@ const api = {
     if (!isId(id)) return null;
     const row = (await db.query('SELECT registers, read_at FROM device_settings WHERE device_id = $1', [id])).rows[0];
     return { read_at: row?.read_at || null, fields: SETTINGS.map(f => ({ ...f, value: row ? fromRegister(f, row.registers[f.reg - 200]) : null })) };
+  },
+
+  // The values that can be changed, and what every lamp had when it was last read.
+  'GET /api/settings/all': async () => {
+    const edit = SETTINGS.filter(f => f.edit), { rows } = await db.query('SELECT device_id, registers FROM device_settings');
+    return { fields: edit, lamps: Object.fromEntries(rows.map(r => [r.device_id, edit.map(f => fromRegister(f, r.registers[f.reg - 200]))])) };
+  },
+  'GET /api/settings/batch': async () => batchView(batch),
+  'POST /api/settings/batch': async (q, b, ctx) => {
+    if (batch && !batch.finished) return { status: 409, error: 'used', message: 'batchBusy' };
+    const ids = Array.isArray(b.devices) ? [...new Set(b.devices)] : [];
+    if (!ids.length || ids.length > 1000 || !ids.every(n => Number.isInteger(n) && n > 0 && n < 1e9)) throw new BadRequest('devices');
+    changeSettings(SETTINGS.map(() => 0), b.values);                    // only checks the values
+    if (!Object.keys(b.values).length) throw new BadRequest('noChange');
+    const { rows } = await db.query('SELECT id, name, is_online FROM device_status WHERE id = ANY($1) AND imei IS NOT NULL ORDER BY is_online DESC NULLS LAST, name', [ids]);
+    if (!rows.length) throw new BadRequest('devices');
+    if (batch && !batch.finished) return { status: 409, error: 'used', message: 'batchBusy' };
+    batch = { user: { id: ctx.user.id, name: ctx.user.name, email: ctx.user.email }, at: Date.now(), values: b.values, finished: null, stop: false, halted: false, proven: false,
+      lamps: rows.map(d => ({ id: d.id, name: d.name, state: 'waiting' })) };
+    log(`${ctx.user.email}: settings batch, ${rows.length} lamps ${JSON.stringify(b.values)}`);
+    runBatch(batch).catch(e => { log('settings batch:', e.message); batch.finished = Date.now(); });
+    return batchView(batch);
+  },
+  // Lamps that have started finish their check, the others are left as they are.
+  'POST /api/settings/stop': async (q, b, ctx) => {
+    if (batch && !batch.finished) { batch.stop = true; log(`${ctx.user.email}: settings batch stopped`); }
+    return batchView(batch);
   },
 
   // ── repair orders ──

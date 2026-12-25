@@ -582,6 +582,7 @@
         <section class="card"><h2>${t('preferences')}</h2><div class="pref"><span>${t('language')}</span>${seg('language', [['en', 'English'], ['th', 'ไทย']])}</div><div class="pref"><span>${t('theme')}</span>${seg('theme', [['light', t('lightT')], ['dark', t('dark')], ['auto', t('auto')]])}</div></section>
         <section class="card"><h2>${t('myAccount')}</h2>${accountRows()}<div class="pref"><span>${t('pwChanged')}</span><b>${user.password_changed_at ? date(user.password_changed_at, { dateStyle: 'medium' }) : '–'}</b></div>
           <div class="btn-row"><button class="btn" id="me-edit">${t('editName')}</button><button class="btn" id="me-pw">${t('changePw')}</button></div></section>
+        ${canControl() ? `<section class="card"><h2>${t('bulkH')}</h2><p class="muted">${t('bulkSub')}</p><p id="bulk-now" role="status"></p><div class="btn-row"><button class="btn primary" id="bulk">${t('bulkBtn')}</button><button class="btn" id="bulk-show" hidden>${t('bulkShow')}</button></div></section>` : ''}
         <section class="card"><h2>${t('system')}</h2><div class="pref"><span>${t('version')}</span><b>CPRU 0.4</b></div><div class="pref"><span>${t('source')}</span><b>${t('dataSource')}</b></div><div class="pref"><span>${t('inventory')}</span><b>${num(devices.length)}</b></div></section></div>`;
       $$('[data-set]', main).forEach(b => (b.onclick = () => {
         const key = b.dataset.set === 'language' ? 'lang' : 'theme';
@@ -591,6 +592,7 @@
       }));
       $('#me-edit').onclick = nameDialog;
       $('#me-pw').onclick = () => passwordDialog(null);
+      if (canControl()) { $('#bulk').onclick = () => bulkDialog(); $('#bulk-show').onclick = () => bulkDialog(true); bulkCard(); }
     },
 
     // Admins only (the server checks too). Accounts are switched off, never deleted, so history keeps its names.
@@ -652,7 +654,7 @@
       box().innerHTML = `${!s.read_at ? `<p class="notice">${t(canControl() ? 'setNever' : 'setNeverView')}</p>` : `<p class="muted">${t('setReadAt', { a: date(s.read_at, { dateStyle: 'medium', timeStyle: 'short' }) })}${canControl() && !fresh ? ' ' + t('setOld') : ''}</p>`}
         ${s.read_at ? `<form id="sf" novalidate><div class="set-grid"><section><h3>${t('setLight')}</h3><table class="set">${rowOf(fields.output_mode)}${rowOf(fields.motion_hold_s)}</table>
           <table class="set periods"><thead><tr><th></th><th>${t('setHours')}</th><th>${t('setMotion')}</th><th>${t('setNobody')}</th></tr></thead><tbody>${periods}
-          <tr><th>${t('setMorning')} ${cell(fields.morning)}</th>${['hours', 'motion', 'nobody'].map(k => `<td>${cell(fields['morning_' + k])}</td>`).join('')}</tr></tbody></table>
+          <tr><th>${t('periodN', { n: 6 })} ${cell(fields.morning)}</th>${['hours', 'motion', 'nobody'].map(k => `<td>${cell(fields['morning_' + k])}</td>`).join('')}</tr></tbody></table>
           ${editable ? `<p class="notice">${t('setWarn')}</p>` : ''}</section>
           <section><h3>${t('setBattery')}</h3><table class="set">${s.fields.filter(f => !f.edit).map(rowOf).join('')}</table><p class="muted">${t('setFixed')}</p></section></div><p class="error" id="form-err"></p></form>` : ''}`;
       if ($('#ok')) $('#ok').disabled = !editable;
@@ -678,6 +680,103 @@
       toast(t('cmdQueued')); waitFor(r.id);
     };
     draw();
+  }
+
+  // ---------- The same settings to many lamps ----------
+  // The server does the work (see "settings batch" in server.js), so this window or the browser may be closed meanwhile.
+  const BULK = { waiting: '', reading: 'wait', writing: 'wait', checking: 'wait', ok: 'on', same: 'on', noAnswer: 'off', unsure: 'off', refused: 'off', wrong: 'off', stopped: '' };
+  const bulkDone = b => b.lamps.filter(l => !['waiting', 'reading', 'writing', 'checking'].includes(l.state)).length;
+  const bulkText = b => t(!b.finished ? (b.stopping ? 'bulkStopping' : b.proven ? 'bulkRun' : 'bulkFirst') : b.halted ? 'bulkHalted' : 'bulkEnd', { n: bulkDone(b), all: b.lamps.length, ok: b.lamps.filter(l => l.state === 'ok' || l.state === 'same').length });
+  async function bulkCard() {
+    const el = $('#bulk-now');
+    const { batch } = await getJson('/api/settings/batch').catch(() => ({}));
+    if (!el.isConnected || !batch) return;
+    el.textContent = bulkText(batch); $('#bulk-show').hidden = false; $('#bulk').disabled = !batch.finished;
+    if (!batch.finished) setTimeout(() => el.isConnected && bulkCard(), 4000);
+  }
+  async function bulkDialog(show) {
+    openDialog(t('bulkH'), `<div id="bulk-box"><p class="empty">${t('loading')}</p></div>`);
+    const box = $('#bulk-box');
+    let all, now;
+    try { [all, now] = await Promise.all([getJson('/api/settings/all'), getJson('/api/settings/batch')]); } catch { if (box.isConnected) box.innerHTML = `<p class="notice">${t('liveNoServer')}</p>`; return; }
+    if (!box.isConnected) return;
+    const fields = Object.fromEntries(all.fields.map(f => [f.key, f]));
+    const show1 = (f, v) => (f.choices ? t('ch_' + f.choices[v]) : `${num(v, Number.isInteger(v) ? 0 : 2)} ${f.unit}`);
+    const label = k => { const m = /^(p(\d)|morning)_(hours|motion|nobody)$/.exec(k); return m ? `${t('periodN', { n: m[2] || 6 })}: ${t({ hours: 'setHours', motion: 'setMotion', nobody: 'setNobody' }[m[3]])}` : t('set_' + k); };
+    const changes = v => `<ul class="plain">${Object.entries(v).map(([k, x]) => `<li><b>${label(k)}</b><span>${show1(fields[k], x)}</span></li>`).join('')}</ul>`;
+
+    const progress = b => {
+      openDialog(t('bulkH'), `<div id="bulk-box"><p id="bulk-line" role="status"></p><progress id="bulk-bar" max="${b.lamps.length}"></progress><p class="notice" id="bulk-stop-why" hidden>${t('bulkHaltNote')}</p>
+        <div class="set-grid"><section><h3>${t('bulkLamps')}</h3><ul class="plain bulk-list" id="bulk-list"></ul></section><section><h3>${t('bulkValues')}</h3>${changes(b.values)}<p class="muted">${t('bulkBy', { u: esc(b.by), a: date(b.at, { dateStyle: 'medium', timeStyle: 'short' }) })}</p></section></div><p class="error" id="form-err"></p></div>`,
+        b.finished ? '' : `<button class="btn" id="bulk-stop">${t('bulkStop')}</button>`);
+      const root = $('#bulk-box'), order = ['wrong', 'refused', 'unsure', 'noAnswer', 'writing', 'checking', 'reading', 'waiting', 'stopped', 'ok', 'same'];
+      const draw = x => {
+        b = x;
+        $('#bulk-line').textContent = bulkText(b); $('#bulk-bar').value = bulkDone(b); $('#bulk-stop-why').hidden = !b.halted;
+        $('#bulk-list').innerHTML = [...b.lamps].sort((m, n) => order.indexOf(m.state) - order.indexOf(n.state)).map(l => `<li><b>${esc(l.name)}</b><span class="badge ${BULK[l.state]}">${t('bk_' + l.state)}</span></li>`).join('');
+        if ($('#bulk-stop')) { $('#bulk-stop').hidden = !!b.finished; $('#bulk-stop').disabled = b.stopping; }
+      };
+      draw(b);
+      if ($('#bulk-stop')) $('#bulk-stop').onclick = async () => { const r = await sendJson('POST', '/api/settings/stop').catch(() => ({})); if (root.isConnected) r.batch ? draw(r.batch) : ($('#form-err').textContent = sendError(r)); };
+      (async () => { while (!b.finished) { await new Promise(r => setTimeout(r, 2000)); if (!root.isConnected) return; const r = await getJson('/api/settings/batch').catch(() => null); if (!root.isConnected) return; if (r && !r.batch) { b.finished = 1; $('#form-err').textContent = t('bulkLost'); if ($('#bulk-stop')) $('#bulk-stop').hidden = true; } else if (r) draw(r.batch); }
+        if ($('#bulk-now')) bulkCard(); })();
+    };
+    if (now.batch && (show || !now.batch.finished)) return progress(now.batch);
+
+    const lamps = devices.filter(d => d.imei).sort(byName), areas = zones().filter(z => lamps.some(d => d.zone === z));
+    let mode = 'groups';
+    const input = f => (f.choices ? `<select name="${f.key}" aria-label="${label(f.key)}"><option value="">${t('bulkKeep')}</option>${f.choices.map((c, i) => `<option value="${i}">${t('ch_' + c)}</option>`).join('')}</select>`
+      : `<span class="num-in"><input type="number" name="${f.key}" min="${f.min}" max="${f.max}" step="${f.step}" aria-label="${label(f.key)}"><span>${f.unit}</span></span>`);
+    const row3 = (h, p) => `<tr><th>${h}</th>${['hours', 'motion', 'nobody'].map(k => `<td>${input(fields[p + k])}</td>`).join('')}</tr>`;
+    openDialog(t('bulkH'), `<form id="bulk-box" novalidate><div id="bulk-edit" class="bulk"><section><h3>${t('bulkStep1')}</h3>
+        <div class="segment" role="group" aria-label="${t('bulkStep1')}"><button type="button" data-mode="groups">${t('bulkGroups')}</button><button type="button" data-mode="lamps">${t('bulkLamps')}</button></div>
+        <div data-pick="groups"><label class="check all"><input type="checkbox" data-all="groups"> ${t('bulkAll')}</label><div class="pick">${areas.map((z, i) => `<label class="check"><input type="checkbox" data-area="${i}"> <span>${esc(areaName(z))}</span><small>${lamps.filter(d => d.zone === z).length}</small></label>`).join('')}</div></div>
+        <div data-pick="lamps" hidden><input type="search" id="bulk-q" placeholder="${t('bulkSearch')}" aria-label="${t('bulkSearch')}"><label class="check all"><input type="checkbox" data-all="lamps"> ${t('bulkAllShown')}</label>
+          <div class="pick">${lamps.map(d => `<label class="check" data-find="${esc((d.name + ' ' + d.zone).toLowerCase())}"><input type="checkbox" data-lamp="${d.id}"> <span>${esc(d.name)}</span>${d.state === 'on' ? '' : `<small>${t(STATES[d.state][0])}</small>`}</label>`).join('')}</div></div>
+        <p id="bulk-count" role="status"></p></section>
+      <section><h3>${t('bulkStep2')}</h3><p class="muted">${t('bulkEmpty')}</p>
+        <table class="set"><tr><th>${label('output_mode')}</th><td>${input(fields.output_mode)}</td></tr><tr><th>${label('motion_hold_s')}</th><td>${input(fields.motion_hold_s)}</td></tr><tr><th>${label('morning')}</th><td>${input(fields.morning)}</td></tr></table>
+        <div class="table-scroll"><table class="set periods"><thead><tr><th></th><th>${t('setHours')}</th><th>${t('setMotion')}</th><th>${t('setNobody')}</th></tr></thead><tbody>${[1, 2, 3, 4, 5].map(n => row3(t('periodN', { n }), `p${n}_`)).join('')}${row3(t('periodN', { n: 6 }), 'morning_')}</tbody></table></div></section></div>
+      <div id="bulk-check" hidden></div><p class="error" id="form-err" role="alert"></p></form>`,
+      `<button class="btn" id="bulk-back" hidden>${t('bulkBack')}</button><button class="btn primary" id="ok">${t('bulkReview')}</button>`);
+    const f = $('#bulk-box'), ok = $('#ok'), err = m => ($('#form-err').textContent = m);
+    const picked = () => (mode === 'groups' ? lamps.filter(d => $(`[data-area="${areas.indexOf(d.zone)}"]`, f).checked) : lamps.filter(d => $(`[data-lamp="${d.id}"]`, f).checked));
+    const sync = () => {
+      const p = picked(), off = p.filter(d => d.state !== 'on').length, known = p.map(d => all.lamps[d.id]).filter(Boolean);
+      $$('[data-mode]', f).forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === mode));
+      $$('[data-pick]', f).forEach(b => (b.hidden = b.dataset.pick !== mode));
+      $$('[data-all]', f).forEach(a => { const l = $$('.pick label:not([hidden]) input', a.closest('[data-pick]')), n = l.filter(x => x.checked).length; a.checked = !!n && n === l.length; a.indeterminate = !!n && n < l.length; });
+      $('#bulk-count').textContent = t('bulkCount', { n: p.length }) + (off ? ' ' + t('bulkOff', { n: off }) : '');
+      // The value the chosen lamps have now, in grey; a dash when they differ.
+      all.fields.forEach((x, i) => { const v = known.length ? known[0][i] : null, same = v !== null && known.every(k => k[i] === v), el = f.elements[x.key]; if (x.choices) el.options[0].textContent = t('bulkKeep') + (same ? ` (${show1(x, v)})` : ''); else el.placeholder = !known.length ? '' : same ? v : '–'; });
+    };
+    $$('[data-mode]', f).forEach(b => (b.onclick = () => { mode = b.dataset.mode; sync(); }));
+    $$('[data-all]', f).forEach(a => (a.onchange = () => { $$('.pick label:not([hidden]) input', a.closest('[data-pick]')).forEach(x => (x.checked = a.checked)); sync(); }));
+    $$('.pick input', f).forEach(x => (x.onchange = sync));
+    $('#bulk-q').oninput = e => { const q = e.target.value.trim().toLowerCase(); $$('[data-find]', f).forEach(l => (l.hidden = !l.dataset.find.includes(q))); sync(); };
+    sync();
+    let ready = null;                                               // what the second page shows and sends
+    const turn = r => { ready = r; $('#bulk-edit').hidden = !!r; $('#bulk-check').hidden = $('#bulk-back').hidden = !r; ok.textContent = r ? t('bulkSend', { n: r.devices.length }) : t('bulkReview'); };
+    $('#bulk-back').onclick = () => { err(''); turn(null); ok.focus(); };
+    f.onsubmit = e => { e.preventDefault(); if (!ready) ok.click(); };
+    ok.onclick = async () => {
+      err('');
+      if (!ready) {
+        const p = picked(), values = {};
+        if (!p.length) return err(t('bulkNoLamp'));
+        if (!f.reportValidity()) return;
+        for (const x of all.fields) if (f.elements[x.key].value !== '') values[x.key] = +f.elements[x.key].value;
+        if (!Object.keys(values).length) return err(t('bulkNoValue'));
+        $('#bulk-check').innerHTML = `<div class="set-grid"><section><h3>${t('bulkValues')}</h3>${changes(values)}</section><section><h3>${t('bulkCount', { n: p.length })}</h3><p class="names">${p.map(d => esc(d.name)).join(', ')}</p></section></div><p class="notice">${t('bulkSafe')}</p>`;
+        turn({ devices: p.map(d => d.id), values });
+        return ok.focus();
+      }
+      ok.disabled = $('#bulk-back').disabled = true;
+      const r = await sendJson('POST', '/api/settings/batch', ready).catch(() => ({ ok: false }));
+      if (!f.isConnected) return;
+      if (r.batch) { progress(r.batch); if ($('#bulk-now')) bulkCard(); return; }
+      ok.disabled = $('#bulk-back').disabled = false; err(sendError(r));
+    };
   }
 
   // ---------- Accounts ----------

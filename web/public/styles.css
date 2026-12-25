@@ -502,3 +502,25 @@ a.tier > span { grid-row: 2; }
   .devices .icon-btn.named { order: -1; flex: 1 0 100%; height: 44px; margin: 0; border: 0; }
 }
 @media (max-width: 600px) { .devices tbody tr { padding: 14px 12px 8px; } .lamp { gap: 10px; } .lamp-tile { width: 44px; height: 44px; } }
+
+/* CPRU: the same settings to many lamps (Settings page) */
+.bulk { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px; align-items: start; }
+#bulk-box [hidden] { display: none; }
+.bulk h3 { margin: 0 0 8px; font-size: 15px; }
+.bulk > section { min-width: 0; }
+.bulk #bulk-q { width: 100%; margin-top: 12px; }
+.bulk label.check { align-self: auto; min-height: 36px; padding: 4px 8px; cursor: pointer; }
+.bulk label.check span { min-width: 0; overflow-wrap: anywhere; }
+.bulk label.check small { margin-left: auto; color: var(--muted); text-align: right; }
+.bulk label.all { margin-top: 10px; font-weight: 600; }
+.pick { max-height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.pick label + label { border-top: 1px solid var(--line); }
+.bulk table.set select { max-width: 100%; }
+.bulk input::placeholder { color: var(--muted); opacity: 1; }
+#bulk-bar { width: 100%; height: 10px; accent-color: var(--accent); }
+.bulk-list { max-height: 340px; overflow: auto; }
+.names { max-height: 220px; overflow: auto; }
+@media (max-width: 860px) { .bulk { grid-template-columns: minmax(0, 1fr); } .pick { max-height: 220px; } .bulk label.check { min-height: 44px; } }
+@media (max-width: 480px) { .bulk .num-in input { width: 58px; padding-inline: 6px; } .bulk table.set th, .bulk table.set td { padding-inline: 3px; } }
+.btn[hidden] { display: none; }
+.bulk .num-in input:not(:placeholder-shown), .bulk table.set select:has(option:not([value=""]):checked) { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
