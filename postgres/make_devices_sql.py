@@ -19,19 +19,20 @@ def q(v):
 rows = []
 for line in SOURCE.read_text(encoding="utf-8").splitlines():
     cells = [c.strip() for c in line.split("|")[1:-1]]
-    if len(cells) != 7 or not re.fullmatch(r"-?\d+\.\d+", cells[0]):
+    if len(cells) != 7 or not re.fullmatch(r"-?\d+\.\d+", cells[0] or "0.0") or not cells[6]:
         continue  # header and separator rows
     lat, lon, _map, name, qr, imei, serial = cells
     assert re.fullmatch(r"[A-Za-z0-9]{32}", serial), (name, serial)
-    assert re.fullmatch(r"[0-9]{15}", imei), (name, imei)
-    assert re.fullmatch(r"[0-9]{4}", qr), (name, qr)
+    assert re.fullmatch(r"([0-9]{15})?", imei), (name, imei)      # a lamp added on the website can have no IMEI,
+    assert re.fullmatch(r"([0-9]{4})?", qr), (name, qr)           # QR code or position yet
     area = re.sub(r"\d+$", "", name)
-    rows.append(f"  ({q(serial)}, {q(imei)}, {q(qr)}, {q(name)}, {q(area)}, {float(lat):.6f}, {float(lon):.6f})")
+    rows.append(f"  ({q(serial)}, {q(imei or None)}, {q(qr or None)}, {q(name)}, {q(area)}, "
+                + ", ".join(f"{float(v):.6f}" if v else "NULL" for v in (lat, lon)) + ")")
 
-assert len(rows) == 175, len(rows)
+assert rows, "no lamps in " + str(SOURCE)
 
 TARGET.write_text(
-    "-- The 175 solar lights of Chaiyaphumi.md. Made by ../make_devices_sql.py, do not edit by hand.\n"
+    f"-- The {len(rows)} solar lights of Chaiyaphumi.md. Made by ../make_devices_sql.py, do not edit by hand.\n"
     "-- Safe to run again. Lights are found by serial number: a light already in the database gets the\n"
     "-- IMEI, QR code, name, area and coordinates of Chaiyaphumi.md (website edits to these are overwritten).\n"
     "-- A removed light stays removed.\n"
