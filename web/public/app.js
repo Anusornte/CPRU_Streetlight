@@ -60,7 +60,7 @@
     if (r.status === 401 && data.error === 'signIn') signedOut();
     return { ok: r.ok, status: r.status, ...data };
   };
-  const toast = m => { const el = $('#toast'); (dlg.open ? dlg : document.body).append(el); el.textContent = m; el.classList.add('show'); clearTimeout(toast.id); toast.id = setTimeout(() => el.classList.remove('show'), 3500); };
+  const toast = (m, ms = 3500) => { const el = $('#toast'); (dlg.open ? dlg : document.body).append(el); el.textContent = m; el.classList.add('show'); clearTimeout(toast.id); toast.id = setTimeout(() => el.classList.remove('show'), ms); };
   const ONLINE_FOR_MS = 65 * 60e3;
   const toDevice = d => {
     const updated = d.last_report_at ? +new Date(d.last_report_at) : null;
@@ -100,12 +100,13 @@
   let stale = false;
   function openDialog(title, body, actions = '', wide = true) {
     dlg.className = wide ? 'wide' : '';
+    document.body.append($('#toast'));                                       // keep it when the content is replaced
     dlg.innerHTML = `<header><h2 id="dialog-title">${esc(title)}</h2><button class="icon-btn" data-close aria-label="${t('close')}">${icon('cross')}</button></header><div class="dialog-body">${body}</div><footer>${actions}<button class="btn${actions.includes('primary') ? '' : ' primary'}" data-close>${t('close')}</button></footer>`;
     $$('[data-close]', dlg).forEach(b => (b.onclick = () => dlg.close()));
     if (!dlg.open) dlg.showModal();
   }
   dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
-  dlg.addEventListener('close', () => { document.body.append($('#tip')); dlg.innerHTML = ''; clearCharts(); if (stale) refresh(); });
+  dlg.addEventListener('close', () => { document.body.append($('#tip'), $('#toast')); dlg.innerHTML = ''; clearCharts(); if (stale) refresh(); });
 
   // The serial number is the lamp's identity. Pages show its last 8 characters; search and the add form use all 32.
   const sn = d => (d.serial || '').slice(-8);
@@ -144,8 +145,7 @@
       <div class="segment" role="group" aria-label="${t('light')}">${[['on', 'turnOn'], ['off', 'turnOff'], ['dim', 'dim'], ['auto', 'cmdAuto']].map(([s, k]) => `<button data-style="${s}">${t(k)}</button>`).join('')}</div>
       <label class="field" id="power-field"><span>${t('brightness')}: <output id="pv"></output></span><input type="range" id="power" min="10" max="90" step="10" value="50"></label>
       <label class="check"><input type="checkbox" id="hold"> ${t('holdBox')}</label><small class="muted">${t('holdHelp')}</small>
-      <p class="error" id="cmd-err"></p>
-      <section class="mini"><h3>${t('cmdHistory')}</h3><div id="cmds"><p class="empty">${t('loading')}</p></div></section>`,
+      <p class="error" id="cmd-err"></p>`,
       `<button class="btn primary" id="ok" ${canControl() ? '' : 'disabled'}>${t('send')}</button>`, false);
     const sync = () => {
       $$('[data-style]', dlg).forEach(b => b.setAttribute('aria-pressed', b.dataset.style === style));
@@ -155,7 +155,6 @@
     $$('[data-style]', dlg).forEach(b => (b.onclick = () => { style = b.dataset.style; sync(); }));
     $('#power').oninput = sync;
     sync();
-    watchCommands(d, $('#cmds'));
     $('#ok').onclick = async () => {
       $('#cmd-err').textContent = '';
       const body = { device_id: d.id, action: style === 'dim' ? 'on' : style };
@@ -165,7 +164,7 @@
       const r = await sendJson('POST', '/api/commands', body).catch(() => ({ ok: false }));
       if ($('#ok')) $('#ok').disabled = false;
       if (!r.ok) return ($('#cmd-err').textContent = errorText(r));
-      toast(t('cmdQueued')); watchCommands(d, $('#cmds'));
+      toast(t('cmdQueued')); lampAnswer(d, r.id);
     };
   }
 
@@ -310,6 +309,7 @@
     refresh: { label: 'refresh', ok: d => !!d.imei && canControl(), run: async d => {
       const r = await sendJson('POST', '/api/commands', { device_id: d.id, action: 'refresh' }).catch(() => ({ ok: false }));
       toast(r.ok ? t('cmdQueued') : errorText(r));
+      if (r.ok) lampAnswer(d, r.id);
     } },
     del: { label: 'del', ok: () => isAdmin(), run: d => removeDialog(d) },
   };
@@ -545,19 +545,16 @@
   };
 
   // ---------- Light control ----------
-  const CMD_STATUS = { pending: 'wait', sent: 'wait', confirmed: 'on', not_confirmed: 'warn', failed: 'off' };
-  const cmdName = c => t('act_' + c.action) + (c.action === 'on' ? ` ${c.params.brightness}%` : '') + (c.params.hold ? ` · ${t('holdShort')}` : '')
-    + (c.params.changes ? ` · ${Object.keys(c.params.changes).length} ${t('values')}` : '');
-  // Shows the last commands of a lamp. While one is on its way it checks again every 3 s.
-  async function watchCommands(d, box) {
-    clearTimeout(watchCommands.id);
-    if (!box || !box.isConnected) return;
-    let list;
-    try { list = await getJson('/api/commands?device=' + d.id); } catch { box.innerHTML = `<p class="notice">${t('liveNoServer')}</p>`; return; }
-    if (!box.isConnected) return;
-    box.innerHTML = list.length ? `<ul class="alarms">${list.slice(0, 8).map(c => `<li><span class="badge ${CMD_STATUS[c.status]}">${t('cs_' + c.status)}</span> ${esc(cmdName(c))}
-      <small>${esc(c.user_name || '')} · ${date(c.created_at, { timeStyle: 'short', dateStyle: 'short' })}</small>${c.vendor_message && c.status !== 'confirmed' ? `<small class="why">${esc(c.vendor_message)}</small>` : ''}</li>`).join('')}</ul>` : `<p class="empty">${t('noCmds')}</p>`;
-    if (list.some(c => c.status === 'pending' || c.status === 'sent')) watchCommands.id = setTimeout(() => watchCommands(d, box), 3000);
+  // Checks every 3 s until the lamp has answered a command (at most 3 minutes), then shows the result as a message.
+  async function lampAnswer(d, id) {
+    for (let n = 0; n < 60; n++) {
+      const c = (await getJson('/api/commands?device=' + d.id).catch(() => [])).find(x => x.id === id);
+      if (c && c.status !== 'pending' && c.status !== 'sent') {
+        toast(`${d.name}: ` + (c.status === 'confirmed' ? t('cmdDone') : t('cs_' + c.status) + (c.vendor_message ? ` (${c.vendor_message})` : '')), 8000);
+        return;
+      }
+      await new Promise(r => setTimeout(r, 3000));
+    }
   }
 
   // Lamp settings, not for viewers: admins and operators can read them from the lamp and change the lighting schedule.
@@ -599,16 +596,7 @@
       };
     };
     // After a read or a write: show the lamp's answer when Node-RED has it.
-    const waitFor = id => {
-      const tick = async () => {
-        if (!box()) return;
-        const c = (await getJson('/api/commands?device=' + d.id).catch(() => [])).find(x => x.id === id);
-        if (c && (c.status === 'pending' || c.status === 'sent')) return setTimeout(tick, 3000);
-        if (c) toast(c.status === 'confirmed' ? t('cmdDone') : `${t('cs_' + c.status)}: ${c.vendor_message || ''}`);
-        draw();
-      };
-      tick();
-    };
+    const waitFor = id => lampAnswer(d, id).then(() => { if (box()) draw(); });
     if ($('#read-set')) $('#read-set').onclick = async () => {
       const r = await sendJson('POST', '/api/commands', { device_id: d.id, action: 'refresh_params' }).catch(() => ({ ok: false }));
       if (!r.ok) return toast(errorText(r));

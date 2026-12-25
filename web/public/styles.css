@@ -338,7 +338,6 @@ label.check { display: flex; align-items: center; gap: 8px; align-self: end; pad
 .mini.control .field { margin-bottom: 8px; }
 .mini.control input[type=range] { width: 100%; }
 .muted { color: var(--muted); font-size: 13px; }
-ul.alarms small.why { flex-basis: 100%; margin-left: 0; }
 .set-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 24px; align-items: start; }
 .set-grid h3 { margin: 0 0 8px; font-size: 15px; }
 table.set { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
