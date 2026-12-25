@@ -126,7 +126,7 @@
       ${card(t('location'), d.latitude === null ? row(t('lat') + ' / ' + t('lng'), t('missing')) : row(t('lat'), d.latitude) + row(t('lng'), d.longitude) + `<div><a target="_blank" rel="noopener" href="${esc(d.map_url)}">${t('openMap')}</a></div>`)}
       ${d.note || d.edited_at ? card(t('noteH'), (d.note ? `<p class="note">${esc(d.note)}</p>` : '') + (d.edited_at ? row(t('editedAt'), date(d.edited_at, { dateStyle: 'medium', timeStyle: 'short' })) : '')) : ''}
       ${d.imei ? `<section class="mini"><h3>${t('alarmsH')}</h3><div id="alarms"><p class="empty">${t('loading')}</p></div></section>` : ''}
-      </div>`, (isAdmin() ? `<button class="btn" id="edit">${t('editLamp')}</button>` : '') + (has ? `<button class="btn" id="graphs">${t('graphs')}</button>` : ''));
+      </div>`, (isAdmin() ? `<button class="btn" id="edit">${t('uEdit')}</button>` : '') + (has ? `<button class="btn" id="graphs">${t('history')}</button>` : ''));
     if (has) $('#graphs').onclick = () => graphs(d);
     if (isAdmin()) $('#edit').onclick = () => lampDialog(d);
     if (d.imei) getJson('/api/alarms?imei=' + d.imei).then(list => {
@@ -218,7 +218,7 @@
 
   function graphs(d) {
     let span = 'hour', src = 'battery';
-    openDialog(`${t('graphs')}: ${d.name}`, `<div class="toolbar"><div class="segment" role="group" aria-label="${t('period')}"><button data-unit="hour">${t('last24')}</button><button data-unit="day">${t('last14')}</button></div>
+    openDialog(`${t('history')}: ${d.name}`, `<div class="toolbar"><div class="segment" role="group" aria-label="${t('period')}"><button data-unit="hour">${t('last24')}</button><button data-unit="day">${t('last14')}</button></div>
       <div class="segment" role="group" aria-label="${t('readings')}"><button data-src="battery">${t('battery')}</button><button data-src="led">${t('light')}</button><button data-src="solar">${t('solar')}</button></div></div><div class="chart-grid" id="gg"></div>`);
     const box = $('#gg'), data = {};
     const paint = async () => {

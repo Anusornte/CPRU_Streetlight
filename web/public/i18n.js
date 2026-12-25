@@ -38,7 +38,7 @@ window.STRINGS = {
   light: ['Light', 'ไฟ'], solar: ['Solar panel', 'แผงโซลาร์'], temp: ['Temperature', 'อุณหภูมิ'], location: ['Location', 'ตำแหน่ง'], runtime: ['Capacity and runtime', 'ความจุและเวลาทำงาน'], info: ['Device', 'อุปกรณ์'],
   level: ['Level', 'ระดับ'], voltage: ['Voltage', 'แรงดัน'], current: ['Current', 'กระแส'], power: ['Power', 'กำลังไฟ'], outer: ['Outside', 'ภายนอก'], inner: ['Controller', 'ตัวควบคุม'],
   lat: ['Latitude', 'ละติจูด'], lng: ['Longitude', 'ลองจิจูด'], openMap: ['Open in Google Maps', 'เปิดใน Google Maps'], missing: ['Not recorded', 'ไม่มีข้อมูล'], runDays: ['Days running', 'จำนวนวันที่ทำงาน'],
-  charge: ['Charge', 'การชาร์จ'], discharge: ['Discharge', 'การจ่ายไฟ'], graphs: ['View graphs', 'ดูกราฟ'], table: ['Show data table', 'แสดงตารางข้อมูล'],
+  charge: ['Charge', 'การชาร์จ'], discharge: ['Discharge', 'การจ่ายไฟ'], graphs: ['View graphs', 'ดูกราฟ'], history: ['History', 'ประวัติ'], table: ['Show data table', 'แสดงตารางข้อมูล'],
   week: ['7 days', '7 วัน'], month: ['30 days', '30 วัน'], year: ['12 months', '12 เดือน'], period: ['Period', 'ช่วงเวลา'],
   made: ['Solar energy generated', 'พลังงานที่ผลิตได้'], used: ['Energy used by lights', 'พลังงานที่ใช้'], madeS: ['Generated', 'ผลิตได้'], usedS: ['Used', 'ใช้ไป'],
   energy: ['Energy generated and used (kWh)', 'พลังงานที่ผลิตและใช้ (kWh)'], batDist: ['Devices by battery level', 'จำนวนอุปกรณ์ตามระดับแบตเตอรี่'], batDistSub: ['Based on each device\'s last report', 'จากข้อมูลล่าสุดของแต่ละอุปกรณ์'],
