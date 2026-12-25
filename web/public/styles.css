@@ -459,3 +459,46 @@ a.tier > span { grid-row: 2; }
 @media (max-width: 1180px) { .kpi[class*=k-] { column-gap: 10px; padding: 14px 12px; } .kpi-icon { width: 36px; height: 36px; } }
 @media (max-width: 900px) { .kpis.five .k-lit { grid-column: 1 / -1; } }
 @media (max-width: 600px) { .hero { align-items: start; padding: 14px 16px 92px; } .hero .art { width: 100%; height: 88px; -webkit-mask-image: none; mask-image: none; } }
+
+/* CPRU: Devices page. Each lamp shows its bulb as on the map; Adjust light is the main button of a row. */
+.dev #q { padding-left: 40px; background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237b8794' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.500'/%3E%3Cpath d='M16 16l4.500 4.500'/%3E%3C/svg%3E") 12px 50% / 18px no-repeat; }
+.lamp { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.lamp > div { min-width: 0; overflow-wrap: anywhere; }
+.lamp-tile { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 10px; background: var(--hover); }
+.lamp-tile img { display: block; }
+.glow { white-space: nowrap; }
+.glow i { font-style: normal; }
+@media (min-width: 1001px) and (max-width: 1399px), (max-width: 600px) { .glow { display: block; } .glow i { display: none; } }
+.l-lit { background: var(--warn-soft); }
+.l-offline { background: var(--bad-soft); }
+.volt { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.volt .icon { color: var(--muted); width: 18px; height: 18px; }
+.devices .icon-btn.named { background: var(--accent-soft); color: var(--accent); }
+.devices .icon-btn.named:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
+@media (min-width: 1400px) {
+  .devices .icon-btn.named { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: auto; padding: 0 14px; margin-right: 6px; font-weight: 600; vertical-align: top; }
+  .devices .icon-btn.named span { display: inline; }
+}
+@media (max-width: 1000px) {
+  .dev { background: none; border: 0; border-radius: 0; overflow: visible; }
+  .dev .filters { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .devices, .devices tbody { display: block; }
+  .devices tbody { display: grid; gap: 12px; padding-top: 14px; }
+  .devices tbody tr { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .devices tbody tr:hover { background: var(--surface); border-color: var(--axis); }
+  .devices .c-name { grid-row: 1 / 3; align-self: center; }
+  .lamp-tile { width: 48px; height: 48px; }
+  .lamp-tile img { width: 32px; height: 32px; }
+  .c-name b { font-size: 16px; }
+  .devices .c-upd { font-size: 13px; }
+  .devices .c-bat { grid-area: 3 / 1; align-self: end; display: flex; align-items: center; height: 40px; }
+  .devices .act { grid-area: 3 / 1 / 4 / -1; justify-self: end; gap: 4px; margin-top: 10px; }
+  .devices .icon-btn { width: 40px; height: 40px; }
+  .devices .icon-btn.named { width: auto; padding: 0 16px; margin-right: 6px; }
+  .dev .pager { border: 0; padding: 14px 0 0; }
+}
+@media (max-width: 700px) {
+  .devices .act { justify-self: stretch; flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+  .devices .icon-btn.named { order: -1; flex: 1 0 100%; height: 44px; margin: 0; border: 0; }
+}
+@media (max-width: 600px) { .devices tbody tr { padding: 14px 12px 8px; } .lamp { gap: 10px; } .lamp-tile { width: 44px; height: 44px; } }

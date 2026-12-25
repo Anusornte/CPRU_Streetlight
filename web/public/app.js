@@ -38,6 +38,7 @@
     refresh: '<path d="M20 11a8 8 0 0 0-14-4.5L3 9M3 4v5h5M4 13a8 8 0 0 0 14 4.5l3-2.5M21 20v-5h-5"/>',
     del: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
     wait: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.500V12l3 2"/>',
+    battery: '<rect x="3" y="8" width="15" height="9" rx="2"/><path d="M21 11v3M6.500 11v3M10 11v3"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
   };
   const icon = n => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${PATHS[n]}</svg>`;
@@ -502,7 +503,7 @@
 
     devices(main) {
       main.innerHTML = `${head('devices', t('devSub'), isAdmin() ? `<button class="btn primary" id="add">${icon('plus')}${t('add')}</button>` : '')}
-        <section class="card flush"><div class="filters"><input type="search" id="q" placeholder="${t('searchLive')}" aria-label="${t('searchLive')}" value="${esc(state.q)}">
+        <section class="card flush dev"><div class="filters"><input type="search" id="q" placeholder="${t('searchLive')}" aria-label="${t('searchLive')}" value="${esc(state.q)}">
           <select id="f-area" aria-label="${t('area')}"><option value="">${t('allAreas')}</option>${zones().map(z => `<option value="${esc(z || '-')}">${esc(areaName(z))}</option>`).join('')}</select>
           <select id="f-status" aria-label="${t('status')}"><option value="">${t('allStatus')}</option>${Object.entries(STATES).map(([s, [k]]) => `<option value="${s}">${t(k)}</option>`).join('')}</select></div><div id="list"></div></section>`;
       $('#f-area').value = state.area; $('#f-status').value = state.status;
@@ -513,8 +514,8 @@
         const pagesN = Math.max(1, Math.ceil(rows.length / PAGE)); state.page = Math.min(state.page, pagesN);
         const from = (state.page - 1) * PAGE;
         $('#list').innerHTML = !rows.length ? `<div class="empty"><p>${t('none')}</p><button class="btn" id="clear">${t('clear')}</button></div>` : `<table class="devices"><thead><tr><th>${t('device')}</th><th>${t('serial')}</th><th>${t('status')}</th><th>${t('battery')}</th><th>${t('signal')}</th><th>${t('updated')}</th><th class="act">${t('actions')}</th></tr></thead><tbody>
-          ${rows.slice(from, from + PAGE).map(d => `<tr><td class="c-name"><b>${esc(d.name)}</b><small>${esc(areaName(d.zone))}</small></td><td class="c-serial mono" title="${esc(d.serial || '')}">${esc(sn(d))}</td><td class="c-status">${badge(d)}</td>
-            <td class="c-bat">${d.battery_percent !== null ? `<span class="meter ${d.battery_percent < 30 ? 'low' : ''}"><i style="width:${d.battery_percent}%"></i></span>${d.battery_percent}%` : unit(d.battery_voltage, 2, 'V')}</td>
+          ${rows.slice(from, from + PAGE).map(d => `<tr><td class="c-name"><div class="lamp"><span class="lamp-tile l-${lampLook(d)}"><img src="${bulbUrl[lampLook(d)]}" alt="" width="26" height="26"></span><div><b>${esc(d.name)}</b><small>${esc(areaName(d.zone))}${d.state === 'on' ? `<span class="glow"><i> · </i>${t('light')}: ${t(BULB[lampLook(d)].name)}</span>` : ''}</small></div></div></td><td class="c-serial mono" title="${esc(d.serial || '')}">${esc(sn(d))}</td><td class="c-status">${badge(d)}</td>
+            <td class="c-bat">${d.battery_percent !== null ? `<span class="meter ${d.battery_percent < 30 ? 'low' : ''}"><i style="width:${d.battery_percent}%"></i></span>${d.battery_percent}%` : `<span class="volt">${icon('battery')}${unit(d.battery_voltage, 2, 'V')}</span>`}</td>
             <td class="c-sig">${d.state === 'on' && d.signal_strength !== null ? `<span class="bars" aria-hidden="true">${[1, 2, 3, 4].map(i => `<i class="${i <= bars(d) ? 'f' : ''}"></i>`).join('')}</span>${d.signal_strength}` : '–'}</td><td class="c-upd">${ago(d.updated)}</td>
             <td class="act">${rowActions(d)}</td></tr>`).join('')}</tbody></table>
           <div class="pager"><span>${t('range', { a: from + 1, b: Math.min(from + PAGE, rows.length), n: rows.length })}</span><button class="btn" id="prev" ${state.page === 1 ? 'disabled' : ''}>${t('prev')}</button><span>${state.page} / ${pagesN}</span><button class="btn" id="next" ${state.page === pagesN ? 'disabled' : ''}>${t('next')}</button></div>`;
