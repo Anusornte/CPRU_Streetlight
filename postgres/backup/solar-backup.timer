@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy the solar street light database every night
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 Asia/Bangkok
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Copy of the solar street light database
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/CPRU_Streetlight/postgres/backup/backup.sh
+TimeoutStartSec=15min
+Nice=10

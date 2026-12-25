@@ -4,7 +4,8 @@ mosquitto/config/passwd
 
 # Runtime data
 web/node_modules/
-backup/
+/backup/
+*.dump
 mosquitto/data/*
 mosquitto/log/*
 nodered/data/*
