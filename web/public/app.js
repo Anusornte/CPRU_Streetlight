@@ -334,7 +334,8 @@
       const el = $('#map');
       if (!window.L) { el.innerHTML = `<p class="empty">${t('mapFail')}</p>`; return; }
       map = L.map(el, { scrollWheelZoom: false });
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
+      // OpenStreetMap refuses requests that do not name the website, so the domain (not the page) is sent with them.
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, referrerPolicy: 'strict-origin-when-cross-origin', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
       const order = { wait: 0, on: 1, off: 2 }, pts = devices.filter(d => d.latitude !== null).sort((a, b) => order[a.state] - order[b.state]);
       const color = { on: '#12893a', off: '#d32f2f', wait: '#7b8794' };
       if (mapView) map.setView(mapView.center, mapView.zoom);
