@@ -318,9 +318,23 @@
   let map, mapView, repaint = null;
 
   // ---------- Map: Google Maps when the server has a key, otherwise (or when Google refuses the key) OpenStreetMap ----------
-  const mapPoints = () => { const order = { wait: 0, on: 1, off: 2 }; return devices.filter(d => d.latitude !== null).sort((a, b) => order[a.state] - order[b.state]); };
-  const DOT = { on: '#12893a', off: '#d32f2f', wait: '#7b8794' }, HOME = [15.93, 102.015];
-  const dotTitle = d => `${d.name} · ${t(STATES[d.state][0])}`;
+  const mapPoints = () => devices.filter(d => d.latitude !== null).sort((a, b) => BULB[lampLook(a)].z - BULB[lampLook(b)].z);
+  const HOME = [15.93, 102.015];
+  // Bulb icons: glass and base colour, outline (white if not given), extra drawing, name, and which one lies on top where lamps overlap.
+  const BULB = {
+    offline: { glass: '#5d6975', base: '#36414d', extra: '<path d="M6 4l12 14" stroke="#fff" stroke-width="2"/>', name: 'offline', z: 3 },
+    lit: { glass: '#f5a800', base: '#8a5a00', extra: '<path d="M8.6 9.5a3.5 3.5 0 0 1 3.200-3.500" fill="none" stroke="#fff" stroke-width="1.600" stroke-linecap="round"/>', name: 'turnOn', z: 2 },
+    dark: { glass: '#ffffff', base: '#4a5866', edge: '#4a5866', extra: '', name: 'turnOff', z: 1 },
+    wait: { glass: '#b9c1ca', base: '#7b8794', extra: '', name: 'noData', z: 0 },
+  };
+  const lampLook = d => (d.state === 'on' ? (d.is_lighting ? 'lit' : 'dark') : d.state === 'off' ? 'offline' : 'wait');
+  const bulbUrl = Object.fromEntries(Object.entries(BULB).map(([k, b]) => {
+    const glass = 'M12 2.5a7 7 0 0 0-4.200 12.600c.7.6 1.200 1.300 1.200 2.200h6c0-.9.5-1.600 1.200-2.200A7 7 0 0 0 12 2.500z', base = 'M9.200 18.800h5.600v1.200a2.800 2.300 0 0 1-5.600 0z';
+    return [k, 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><path d="${glass}${base}" stroke="${b.edge || '#fff'}" stroke-width="2.600" stroke-linejoin="round"/><path d="${glass}" fill="${b.glass}"/><path d="${base}" fill="${b.base}"/>${b.extra}</svg>`)];
+  }));
+  const bulbSize = zoom => (zoom >= 17 ? 32 : zoom >= 15 ? 25 : 18);          // smaller when far away, where the lamps are close together
+  const mapKey = () => `<ul class="map-key">${['lit', 'dark', 'offline', 'wait'].map(k => `<li><img src="${bulbUrl[k]}" alt="" width="20" height="20">${t(BULB[k].name)}</li>`).join('')}</ul>`;
+  const dotTitle = d => `${d.name} · ${t(BULB[lampLook(d)].name)}`;
   const openLamp = id => { const d = devices?.find(x => x.id === id); if (d) details(d); };
 
   // Every new google.maps.Map is billed as one map load, so there is a single one per visit: it is kept when the page
@@ -341,18 +355,23 @@
       el.replaceChildren(div);                                       // on the page first, so Google knows its size
       gmap = { theme, div, dots: new Map(), map: new G.Map(div, {
         colorScheme: theme, center: old?.getCenter() || { lat: HOME[0], lng: HOME[1] }, zoom: old?.getZoom() || 14, mapTypeId: old?.getMapTypeId() || 'roadmap',
-        gestureHandling: 'cooperative', mapTypeControl: true, streetViewControl: true, fullscreenControl: true, clickableIcons: false }) };
+        gestureHandling: 'cooperative', mapTypeControl: true, mapTypeControlOptions: { style: el.offsetWidth < 360 ? 2 : 0 },   // 2: a menu, where two buttons do not fit
+        streetViewControl: true, fullscreenControl: true, clickableIcons: false }) };
+      gmap.map.addListener('zoom_changed', () => { if (gmap && devices && $('#map') === gmap.div.parentNode) googleDots(); });
       if (!old && pts.length) { const b = new G.LatLngBounds(); pts.forEach(d => b.extend({ lat: d.latitude, lng: d.longitude })); gmap.fit = b; }
     }
     if (gmap.div.parentNode !== el) el.replaceChildren(gmap.div);
     if (gmap.fit) { gmap.map.fitBounds(gmap.fit, 18); gmap.fit = null; }
-    const seen = new Set(), order = { wait: 0, on: 1, off: 2 };
-    pts.forEach(d => {
+    googleDots();
+  }
+  function googleDots() {
+    const G = google.maps, seen = new Set(), size = bulbSize(gmap.map.getZoom());
+    mapPoints().forEach(d => {
       seen.add(d.id);
-      const look = [d.latitude, d.longitude, d.state, dotTitle(d)].join('|'), had = gmap.dots.get(d.id);
+      const kind = lampLook(d), look = [d.latitude, d.longitude, kind, size, dotTitle(d)].join('|'), had = gmap.dots.get(d.id);
       if (had?.look === look) return;
-      const o = { position: { lat: d.latitude, lng: d.longitude }, title: dotTitle(d), zIndex: order[d.state],
-        icon: { path: G.SymbolPath.CIRCLE, scale: d.state === 'off' ? 8 : 6, fillColor: DOT[d.state], fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2 } };
+      const o = { position: { lat: d.latitude, lng: d.longitude }, title: dotTitle(d), zIndex: BULB[kind].z,
+        icon: { url: bulbUrl[kind], scaledSize: new G.Size(size, size), anchor: new G.Point(size / 2, size / 2) } };
       if (had) { had.dot.setOptions(o); had.look = look; return; }
       const dot = new G.Marker({ ...o, map: gmap.map });
       dot.addListener('click', () => openLamp(d.id));
@@ -362,17 +381,19 @@
   }
   function osmMap(el) {
     if (!window.L) { el.innerHTML = `<p class="empty">${t('mapFail')}</p>`; return; }
-    const pts = mapPoints();
     if (!map) {
+      const pts = mapPoints();
       map = L.map(el, { scrollWheelZoom: false });
       L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
       if (mapView) map.setView(mapView.center, mapView.zoom);
       else if (pts.length) map.fitBounds(pts.map(d => [d.latitude, d.longitude]), { padding: [18, 18] });
       else map.setView(HOME, 14);
       map.dots = L.layerGroup().addTo(map);
+      map.on('zoomend', () => { if (map && devices) osmMap(el); });
     }
     map.dots.clearLayers();
-    pts.forEach(d => L.circleMarker([d.latitude, d.longitude], { radius: d.state === 'off' ? 8 : 6, weight: 2, color: '#fff', fillOpacity: 1, fillColor: DOT[d.state] }).addTo(map.dots)
+    const size = bulbSize(map.getZoom());
+    mapPoints().forEach(d => L.marker([d.latitude, d.longitude], { icon: L.icon({ iconUrl: bulbUrl[lampLook(d)], iconSize: [size, size] }), zIndexOffset: BULB[lampLook(d)].z * 1000, alt: dotTitle(d) }).addTo(map.dots)
       .bindTooltip(esc(dotTitle(d))).on('click', () => openLamp(d.id)));
   }
   function drawMap() {
@@ -393,7 +414,7 @@
           <div class="kpis five">${kpi(t('total'), num(devices.length), '#/devices?')}${kpi(t('online'), num(count('on')), '#/devices?status=on', '<i class="dot-on"></i>')}${kpi(t('offline'), num(count('off')), '#/devices?status=off', '<i class="dot-off"></i>')}${kpi(t('noData'), num(count('wait')), '#/devices?status=wait', '<i class="dot-wait"></i>')}${kpi(t('lit'), num(lit), '')}</div>
           <section class="card"><h2>${t('repOpen')}</h2><div class="tiers">${levelTiles('a')}</div></section>
           <div class="dash">
-            <section class="card map-card"><h2>${t('locations')}</h2><div id="map"></div>${miss ? `<p class="foot">${t('noCoords', { n: miss })}</p>` : ''}</section>
+            <section class="card map-card"><h2>${t('locations')}</h2><div id="map"></div>${mapKey()}${miss ? `<p class="foot">${t('noCoords', { n: miss })}</p>` : ''}</section>
             <section class="card"><h2>${t('attention')}</h2>${attn.length ? `<ul class="attn">${attn.map(([d, b, x]) => `<li><button data-open="${d.id}"><span>${esc(d.name)}</span>${b}<small>${x}</small></button></li>`).join('')}</ul>` : `<p>${t(count('on') ? 'reportingGood' : 'noReports')}</p>`}</section>
           </div>
           <section class="card"><h2>${t('byArea')}</h2><div class="areas">${zones().map(z => { const l = devices.filter(d => d.zone === z); return `<a href="#/devices?area=${encodeURIComponent(z || '-')}"><span>${esc(areaName(z))}</span><b>${l.filter(d => d.state === 'on').length}/${l.length}</b>${ratio(l)}</a>`; }).join('')}</div></section>`;
