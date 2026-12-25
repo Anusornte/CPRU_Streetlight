@@ -396,7 +396,7 @@
             <section class="card map-card"><h2>${t('locations')}</h2><div id="map"></div>${miss ? `<p class="foot">${t('noCoords', { n: miss })}</p>` : ''}</section>
             <section class="card"><h2>${t('attention')}</h2>${attn.length ? `<ul class="attn">${attn.map(([d, b, x]) => `<li><button data-open="${d.id}"><span>${esc(d.name)}</span>${b}<small>${x}</small></button></li>`).join('')}</ul>` : `<p>${t(count('on') ? 'reportingGood' : 'noReports')}</p>`}</section>
           </div>
-          <section class="card"><h2>${t('byArea')}</h2><p class="sub">${t('byAreaLive')}</p><div class="areas">${zones().map(z => { const l = devices.filter(d => d.zone === z); return `<a href="#/devices?area=${encodeURIComponent(z || '-')}"><span>${esc(areaName(z))}</span><b>${l.filter(d => d.state === 'on').length}/${l.length}</b>${ratio(l)}</a>`; }).join('')}</div></section>`;
+          <section class="card"><h2>${t('byArea')}</h2><div class="areas">${zones().map(z => { const l = devices.filter(d => d.zone === z); return `<a href="#/devices?area=${encodeURIComponent(z || '-')}"><span>${esc(areaName(z))}</span><b>${l.filter(d => d.state === 'on').length}/${l.length}</b>${ratio(l)}</a>`; }).join('')}</div></section>`;
       };
       main.innerHTML = html();
       openButtons(main);

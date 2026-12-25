@@ -8,7 +8,6 @@ Object.assign(window.STRINGS, {
   noReadings: ['No readings in this period.', 'ไม่มีข้อมูลในช่วงเวลานี้'],
   noReports: ['No lamp is reporting yet.', 'ยังไม่มีโคมส่งข้อมูล'],
   reportingGood: ['Every lamp that reports is online without warnings.', 'โคมที่ส่งข้อมูลทุกดวงออนไลน์และไม่มีคำเตือน'],
-  byAreaLive: ['Online lights out of the total in each area', 'จำนวนโคมออนไลน์จากทั้งหมดในแต่ละพื้นที่'],
   liveDevSub: ['Find and check each light', 'ค้นหาและตรวจสอบไฟแต่ละดวง'],
   searchLive: ['Search name, serial number or IMEI', 'ค้นหาชื่อ หมายเลขซีเรียล หรือ IMEI'],
   idCol: ['SN / IMEI', 'SN / IMEI'],
