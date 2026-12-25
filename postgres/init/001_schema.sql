@@ -201,6 +201,9 @@ CREATE TABLE repair_rules (
     working1    boolean NOT NULL DEFAULT true,                     -- count working days only (Monday to Friday)
     working2    boolean NOT NULL DEFAULT false,
     working3    boolean NOT NULL DEFAULT false,
+    color1      text CONSTRAINT repair_rules_color1_check CHECK (color1 ~ '^#[0-9a-f]{6}$'),   -- background of the level on the website; NULL = standard
+    color2      text CONSTRAINT repair_rules_color2_check CHECK (color2 ~ '^#[0-9a-f]{6}$'),
+    color3      text CONSTRAINT repair_rules_color3_check CHECK (color3 ~ '^#[0-9a-f]{6}$'),
     updated_at  timestamptz,
     updated_by  int REFERENCES users,
     CHECK (level3_from > level2_from)

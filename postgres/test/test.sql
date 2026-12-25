@@ -115,6 +115,8 @@ BEGIN
     UPDATE repair_rules SET level2_from = 4, level3_from = 8, days1 = 20;
     PERFORM pg_temp.fails('UPDATE repair_rules SET level3_from = level2_from', 'repair_rules_check');
     PERFORM pg_temp.fails('UPDATE repair_rules SET days2 = 0', 'repair_rules_days2_check');
+    UPDATE repair_rules SET color1 = '#a1b2c3', color2 = NULL;
+    PERFORM pg_temp.fails('UPDATE repair_rules SET color1 = ''red''', 'repair_rules_color1_check');
     PERFORM pg_temp.fails('INSERT INTO repair_rules (id) VALUES (2)', 'permission denied');
 
     -- users

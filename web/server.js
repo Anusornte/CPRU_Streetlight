@@ -148,12 +148,13 @@ async function newSettings(deviceId, values) {
 // closes by itself when all its lights report again; after that, people move it on from the Repairs page.
 const DAY = 864e5, LINE_GAP_M = 40, LINE_LENGTH = 3;   // draft assumption: faulty lights this close together form a line
 const STATUSES = ['order', 'checkin', 'repair', 'accept', 'done'];
-const RULE_FIELDS = ['level2_from', 'level3_from', 'days1', 'days2', 'days3', 'working1', 'working2', 'working3'];
+const RULE_FIELDS = ['level2_from', 'level3_from', 'days1', 'days2', 'days3', 'working1', 'working2', 'working3', 'color1', 'color2', 'color3'];
 const repairRules = async (c = db) => (await c.query(`SELECT ${RULE_FIELDS.join(', ')} FROM repair_rules`)).rows[0];
 function checkRules(b) {
   const whole = (k, min, max) => { if (!Number.isInteger(b[k]) || b[k] < min || b[k] > max) throw new BadRequest(k); };
   whole('level2_from', 2, 999); whole('level3_from', b.level2_from + 1, 1000);
   for (const l of [1, 2, 3]) { whole('days' + l, 1, 365); if (typeof b['working' + l] !== 'boolean') throw new BadRequest('working' + l); }
+  for (const k of ['color1', 'color2', 'color3']) if (b[k] !== null && !/^#[0-9a-f]{6}$/.test(b[k])) throw new BadRequest(k);   // null = standard colour
   return RULE_FIELDS.map(k => b[k]);
 }
 const levelByCount = (n, rules) => (n >= rules.level3_from ? 3 : n >= rules.level2_from ? 2 : 1);
@@ -441,7 +442,7 @@ const api = {
   'GET /api/repairs/rules': async () => repairRules(),
   // Used for new orders and when an order rises a level; dates already given stay.
   'PUT /api/repairs/rules': async (q, b, ctx) => {
-    const values = checkRules(b);
+    const { color1, color2, color3 } = await repairRules(), values = checkRules({ color1, color2, color3, ...b });   // a page opened before the colours existed sends none
     await db.query(`UPDATE repair_rules SET ${RULE_FIELDS.map((k, i) => `${k} = $${i + 1}`).join(', ')}, updated_at = now(), updated_by = $${RULE_FIELDS.length + 1}`, [...values, ctx.user.id]);
     log(`${ctx.user.email} set the repair conditions: ${RULE_FIELDS.map((k, i) => `${k}=${values[i]}`).join(' ')}`);
     return repairRules();

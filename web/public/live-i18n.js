@@ -95,6 +95,7 @@ Object.assign(window.STRINGS, {
   ruleBtn: ['Set conditions', 'ตั้งเงื่อนไข'], ruleH: ['Repair level conditions', 'เงื่อนไขระดับงานซ่อม'], ruleSaved: ['Conditions saved', 'บันทึกเงื่อนไขแล้ว'],
   ruleLights: ['Faulty lights in an area', 'จำนวนโคมเสียในพื้นที่'], ruleFrom: ['From how many faulty lights', 'เริ่มที่โคมเสีย (ต้น)'],
   ruleDays: ['Repair within (days)', 'ซ่อมให้เสร็จภายใน (วัน)'], ruleCount: ['Count', 'นับแบบ'], ruleAll: ['Every day', 'ทุกวัน'], ruleWork: ['Working days (Mon–Fri)', 'วันทำการ (จันทร์–ศุกร์)'],
+  ruleColor: ['Background color', 'สีพื้นหลัง'], ruleStd: ['Standard color', 'สีมาตรฐาน'],
   ruleLine: ['3 faulty lights in a line are always at least level 2.', 'โคมเสีย 3 ต้นติดกันเป็นแนว ถือเป็นระดับ 2 ขึ้นไปเสมอ'],
   ruleRange: ['Enter a whole number from {a} to {b}.', 'กรอกจำนวนเต็ม {a} ถึง {b}'],
   ruleNote: ['Used for new orders, and for open orders when they rise a level. An open order can rise within 5 minutes of saving; its level never drops, and its due date only changes if it rises.', 'ใช้กับใบงานใหม่ และใบงานที่เปิดอยู่เมื่อเลื่อนระดับขึ้น ใบงานที่เปิดอยู่อาจเลื่อนระดับภายใน 5 นาทีหลังบันทึก ระดับไม่ลดลง และวันครบกำหนดเปลี่ยนเฉพาะเมื่อเลื่อนระดับ'],

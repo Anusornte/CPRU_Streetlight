@@ -80,7 +80,7 @@
       serverOk = true;
       // last_checked_at changes with every message, also when nothing else did
       const json = JSON.stringify([data.devices, rep, ru], (k, v) => (k === 'last_checked_at' ? undefined : v));
-      if (json !== lastJson) { lastJson = json; devices = data.devices.map(toDevice); orders = rep.map(toOrder); rules = ru; return true; }
+      if (json !== lastJson) { lastJson = json; devices = data.devices.map(toDevice); orders = rep.map(toOrder); rules = ru; levelColors(); return true; }
       const recalculated = data.devices.map(toDevice);
       if (devices && recalculated.some((d, i) => d.state !== devices[i]?.state)) { devices = recalculated; return true; }
     } catch (e) { if (e.message === 'signIn') return false; serverOk = false; }
@@ -259,6 +259,20 @@
   const count = s => devices.filter(d => d.state === s).length;
   // ---------- Repairs ----------
   const openOrders = () => orders.filter(o => o.status !== 'done');
+  // Background colours of the levels from the settings (null = standard). The text keeps the tint but is made dark or light enough to read.
+  const inkFor = hex => {
+    const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+    const lum = c => c.map(v => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const bg = lum(rgb), dark = bg > 0.179, ratio = c => { const l = lum(c); return (Math.max(bg, l) + 0.05) / (Math.min(bg, l) + 0.05); };
+    for (let m = 0.5; ; m += 0.1) {
+      const c = rgb.map(v => Math.round(dark ? v * Math.max(0, 1 - m) : v + (255 - v) * Math.min(1, m)));
+      if (m >= 1 || ratio(c) >= 6) return `rgb(${c.join(', ')})`;
+    }
+  };
+  const levelColors = () => [1, 2, 3].forEach(l => {
+    const c = rules['color' + l], s = document.documentElement.style;
+    if (c) { s.setProperty(`--lv${l}-bg`, c); s.setProperty(`--lv${l}-ink`, inkFor(c)); } else { s.removeProperty(`--lv${l}-bg`); s.removeProperty(`--lv${l}-ink`); }
+  });
   const levelBadge = l => `<span class="badge lv${l}">${t('level' + l)}</span>`;
   const day = ts => date(ts, { day: 'numeric', month: 'short', year: 'numeric' });
   const dueText = o => (o.status === 'done' ? t('closedOn', { d: day(o.closed_at) }) : t(o.due < Date.now() ? 'overdue' : 'due', { d: day(o.due) }));
@@ -275,17 +289,26 @@
   }).join('');
   // The three sets of conditions (admin): from how many faulty lights a level starts, and its time limit.
   function rulesDialog() {
+    const STD = { 1: ['--good-soft', '--good-ink'], 2: ['--warn-soft', '--warn-ink'], 3: ['--bad-soft', '--bad-ink'] }, own = {};   // own: level -> not the standard colour
     const numIn = (k, label, min, max) => `<label class="field"><span>${label}</span><input type="number" name="${k}" value="${rules[k]}" min="${min}" max="${max}" step="1" required inputmode="numeric"><small class="error" data-err="${k}"></small></label>`;
     const set = l => `<fieldset class="rule lv${l}"><legend>${t('level' + l)}</legend>
       ${l === 1 ? `<div class="field"><span>${t('ruleLights')}</span><output id="rule1"></output></div>` : numIn(`level${l}_from`, t('ruleFrom'), l, 1000)}
       ${numIn('days' + l, t('ruleDays'), 1, 365)}
       <label class="field"><span>${t('ruleCount')}</span><select name="working${l}"><option value="">${t('ruleAll')}</option><option value="1" ${rules['working' + l] ? 'selected' : ''}>${t('ruleWork')}</option></select></label>
+      <div class="field"><span>${t('ruleColor')}</span><div class="color-in"><input type="color" name="color${l}" value="${rules['color' + l] || css(STD[l][0])}" aria-label="${t('ruleColor')}: ${t('level' + l)}"><button type="button" class="btn" data-std="${l}">${t('ruleStd')}</button></div><small class="error" data-err="color${l}"></small></div>
       ${l === 2 ? `<small>${t('ruleLine')}</small>` : ''}</fieldset>`;
     openDialog(t('ruleH'), `<form id="rf" novalidate><div class="rules">${[1, 2, 3].map(set).join('')}</div><p class="foot">${t('ruleNote')}</p><p class="error" id="form-err"></p></form>`,
       `<button class="btn primary" form="rf" id="ok">${t('saveLamp')}</button>`);
     const f = $('#rf'), first = () => { const n = +f.elements.level2_from.value; $('#rule1').textContent = Number.isInteger(n) && n > 1 ? span(1, n - 1) : '–'; };
     f.elements.level2_from.oninput = first; first();
-    const body = val => Object.fromEntries(Object.entries(val).map(([k, v]) => [k, k.startsWith('working') ? v === '1' : v.trim() === '' ? null : Number(v)]));
+    [1, 2, 3].forEach(l => {                                       // the level's name shows the colour before it is saved
+      const el = f.elements['color' + l], box = el.closest('.rule'), btn = $(`[data-std="${l}"]`, f);
+      const show = o => { own[l] = o; btn.disabled = !o; box.style.setProperty(`--lv${l}-bg`, o ? el.value : `var(${STD[l][0]})`); box.style.setProperty(`--lv${l}-ink`, o ? inkFor(el.value) : `var(${STD[l][1]})`); };
+      el.oninput = () => show(true);
+      btn.onclick = () => { el.value = css(STD[l][0]); show(false); };
+      show(!!rules['color' + l]);
+    });
+    const body = val => Object.fromEntries(Object.entries(val).map(([k, v]) => [k, k.startsWith('color') ? (own[k.at(-1)] ? v : null) : k.startsWith('working') ? v === '1' : v.trim() === '' ? null : Number(v)]));
     dialogForm(f, val => {
       const b = body(val), errs = {}, bad = (k, min, max) => !Number.isInteger(b[k]) || b[k] < min || b[k] > max;
       if (bad('level2_from', 2, 999)) errs.level2_from = t('ruleRange', { a: 2, b: 999 });
