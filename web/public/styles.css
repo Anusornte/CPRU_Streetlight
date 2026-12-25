@@ -309,7 +309,12 @@ p.note { white-space: pre-wrap; margin: 0 0 8px; }
 
 /* CPRU: account in the side bar, users table */
 aside { display: flex; flex-direction: column; }
-aside .account { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 8px 0; border-top: 1px solid var(--line); }
+aside .account { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 12px 0 0; border-top: 1px solid var(--line); }
+aside .me { flex: 1; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: inherit; text-align: left; cursor: pointer; }
+aside .me:hover { background: var(--hover); }
+aside .me svg { flex: none; color: var(--muted); }
+aside .me span { min-width: 0; }
+aside .account .icon-btn { flex: none; }
 aside .account b { display: block; font-size: 14px; overflow-wrap: anywhere; }
 aside .account small { color: var(--muted); }
 .table-scroll { overflow-x: auto; }
@@ -324,7 +329,7 @@ table.users .act { text-align: right; white-space: nowrap; }
 .radio { flex-wrap: wrap; }
 .radio small { flex-basis: 100%; color: var(--muted); }
 label.check { display: flex; align-items: center; gap: 8px; align-self: end; padding-bottom: 8px; }
-@media (max-width: 600px) { aside .account { justify-content: center; padding: 12px 0 0; } aside .account > div { display: none; } }
+@media (max-width: 600px) { aside .account { flex-direction: column; } aside .me { flex: none; justify-content: center; width: 44px; padding: 0; } aside .me span { display: none; } aside .account .icon-btn { width: 44px; height: 44px; } }
 
 /* CPRU: light control and lamp settings */
 .mini.control .field { margin-bottom: 8px; }

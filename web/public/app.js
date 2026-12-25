@@ -29,6 +29,7 @@
     settings: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/>',
     details: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a5.5 5.5 0 0 1 3.5 6"/>',
+    account: '<circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="10" r="3.2"/><path d="M5.8 19a6.6 6.6 0 0 1 12.4 0"/>',
     signout: '<path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 8l-4 4 4 4M6 12h10"/>',
     check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', cross: '<path d="M6 6l12 12M18 6L6 18"/>',
     // Device list actions, as in the SolarStreetLink draft
@@ -422,7 +423,7 @@
       const seg = (name, opts) => `<div class="segment" role="group" aria-label="${t(name)}">${opts.map(([v, l]) => `<button data-set="${name}" data-v="${v}" aria-pressed="${v === (name === 'language' ? state.lang : state.theme)}">${l}</button>`).join('')}</div>`;
       main.innerHTML = `${head('settings', '')}<div class="two">
         <section class="card"><h2>${t('preferences')}</h2><div class="pref"><span>${t('language')}</span>${seg('language', [['en', 'English'], ['th', 'ไทย']])}</div><div class="pref"><span>${t('theme')}</span>${seg('theme', [['light', t('lightT')], ['dark', t('dark')], ['auto', t('auto')]])}</div></section>
-        <section class="card"><h2>${t('myAccount')}</h2><div class="pref"><span>${t('uName')}</span><b>${esc(user.name)}</b></div><div class="pref"><span>${t('email')}</span><b>${esc(user.email)}</b></div><div class="pref"><span>${t('uRole')}</span><b>${t(user.role)}</b></div><div class="pref"><span>${t('pwChanged')}</span><b>${user.password_changed_at ? date(user.password_changed_at, { dateStyle: 'medium' }) : '–'}</b></div>
+        <section class="card"><h2>${t('myAccount')}</h2>${accountRows()}<div class="pref"><span>${t('pwChanged')}</span><b>${user.password_changed_at ? date(user.password_changed_at, { dateStyle: 'medium' }) : '–'}</b></div>
           <div class="btn-row"><button class="btn" id="me-edit">${t('editName')}</button><button class="btn" id="me-pw">${t('changePw')}</button></div></section>
         <section class="card"><h2>${t('system')}</h2><div class="pref"><span>${t('version')}</span><b>CPRU 0.4</b></div><div class="pref"><span>${t('source')}</span><b>${t('dataSource')}</b></div><div class="pref"><span>${t('inventory')}</span><b>${num(devices.length)}</b></div></section></div>`;
       $$('[data-set]', main).forEach(b => (b.onclick = () => {
@@ -591,6 +592,12 @@
       () => { dlg.close(); toast(t('pwSaved')); if (own) getJson('/api/session').then(s => { if (s.user) { user = s.user; render(); } }).catch(() => {}); });
   }
 
+  const accountRows = () => `<div class="pref"><span>${t('uName')}</span><b>${esc(user.name)}</b></div><div class="pref"><span>${t('email')}</span><b>${esc(user.email)}</b></div><div class="pref"><span>${t('uRole')}</span><b>${t(user.role)}</b></div>`;
+  // Opened from the name in the side bar.
+  function accountDialog() {
+    openDialog(t('myAccount'), `<div>${accountRows()}</div>`, `<button class="btn" id="acc-out">${icon('signout')}${t('signout')}</button>`, false);
+    $('#acc-out').onclick = signOut;
+  }
   function nameDialog() {
     openDialog(t('editName'), `<form id="nf" novalidate><label class="field"><span>${t('uName')}</span><input name="name" value="${esc(user.name)}" required maxlength="60"><small class="error" data-err="name"></small></label><p class="error" id="form-err"></p></form>`,
       `<button class="btn primary" form="nf" id="ok">${t('saveLamp')}</button>`);
@@ -659,9 +666,10 @@
     const route = allowed.includes(path) ? path : 'dashboard';
     app.innerHTML = `<div class="shell"><aside><div class="brand">${icon('sun')}<div><b>SolarStreetLink</b><small>${t('tagline')}</small></div></div>
       <nav>${allowed.map(r => `<a href="#/${r}" ${r === route ? 'aria-current="page"' : ''}>${icon(r)}<span>${t(r)}</span></a>`).join('')}</nav>
-      <div class="account"><div><b>${esc(user.name)}</b><small>${t(user.role)}</small></div><button class="icon-btn" id="signout" title="${t('signout')}" aria-label="${t('signout')}">${icon('signout')}</button></div></aside>
+      <div class="account"><button class="me" id="account" title="${t('myAccount')}" aria-haspopup="dialog">${icon('account')}<span><b>${esc(user.name)}</b><small>${t(user.role)}</small></span></button><button class="icon-btn" id="signout" title="${t('signout')}" aria-label="${t('signout')}">${icon('signout')}</button></div></aside>
       <div class="content"><div class="draft" id="live" role="status"></div><main id="main"></main></div></div>`;
     banner();
+    $('#account').onclick = accountDialog;
     $('#signout').onclick = signOut;
     pages[route]($('#main'));
     document.title = `${t(route)} – SolarStreetLink`;
