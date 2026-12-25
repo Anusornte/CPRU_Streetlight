@@ -37,6 +37,7 @@
     edit: '<path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19z"/>',
     refresh: '<path d="M20 11a8 8 0 0 0-14-4.5L3 9M3 4v5h5M4 13a8 8 0 0 0 14 4.5l3-2.5M21 20v-5h-5"/>',
     del: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
+    wait: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.500V12l3 2"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
   };
   const icon = n => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${PATHS[n]}</svg>`;
@@ -287,7 +288,7 @@
 
   // ---------- Pages ----------
   const head = (k, sub, extra = '') => `<div class="page-head"><div><h1 tabindex="-1">${t(k)}</h1><p>${sub}</p></div>${extra}</div>`;
-  const kpi = (label, value, href, dot = '') => `<${href ? `a href="${href}"` : 'div'} class="kpi"><span>${dot}${label}</span><strong>${value}</strong></${href ? 'a' : 'div'}>`;
+  const kpi = (label, value, href, dot = '', look = '') => `<${href ? `a href="${href}"` : 'div'} class="kpi ${look}">${look ? `<i class="kpi-icon">${icon({ all: 'devices', on: 'check', off: 'cross', wait: 'wait', lit: 'sun' }[look.slice(2)])}</i>` : ''}<span>${dot}${label}</span><strong>${value}</strong></${href ? 'a' : 'div'}>`;
   const ratio = l => { const n = s => l.filter(d => d.state === s).length; return `<div class="ratio" aria-hidden="true"><i class="r-on" style="flex:${n('on')}"></i><i class="r-off" style="flex:${n('off')}"></i><i style="flex:${n('wait')}"></i></div>`; };
   const count = s => devices.filter(d => d.state === s).length;
   // ---------- Repairs ----------
@@ -473,8 +474,8 @@
         const lit = devices.filter(d => d.state === 'on' && d.is_lighting).length, miss = devices.filter(d => d.latitude === null).length;
         const attn = [...devices.filter(d => d.state === 'off').map(d => [d, badge(d), ago(d.updated)]),
           ...devices.filter(d => d.state === 'on' && d.warning_flags).map(d => [d, `<span class="badge warn">${esc(d.warnings(t('warnNames'))[0])}</span>`, unit(d.battery_voltage, 2, 'V')])];
-        return `${head('dashboard', t('dashSub'))}
-          <div class="kpis five">${kpi(t('total'), num(devices.length), '#/devices?')}${kpi(t('online'), num(count('on')), '#/devices?status=on', '<i class="dot-on"></i>')}${kpi(t('offline'), num(count('off')), '#/devices?status=off', '<i class="dot-off"></i>')}${kpi(t('noData'), num(count('wait')), '#/devices?status=wait', '<i class="dot-wait"></i>')}${kpi(t('lit'), num(lit), '')}</div>
+        return `<div class="hero">${head('dashboard', t('dashSub'))}${ART.strip()}</div>
+          <div class="kpis five">${kpi(t('total'), num(devices.length), '#/devices?', '', 'k-all')}${kpi(t('online'), num(count('on')), '#/devices?status=on', '', 'k-on')}${kpi(t('offline'), num(count('off')), '#/devices?status=off', '', 'k-off')}${kpi(t('noData'), num(count('wait')), '#/devices?status=wait', '', 'k-wait')}${kpi(t('lit'), num(lit), '', '', 'k-lit')}</div>
           <section class="card"><h2>${t('repOpen')}</h2><div class="tiers">${levelTiles('a')}</div></section>
           <div class="dash">
             <section class="card map-card"><h2>${t('locations')}</h2><div id="map"></div>${mapKey()}${miss ? `<p class="foot">${t('noCoords', { n: miss })}</p>` : ''}</section>
@@ -762,7 +763,7 @@
   // Sign-in page from the draft, with real accounts instead of the preview choice. While there is no account at all it makes the first admin instead.
   function loginPage(app) {
     const setup = firstRun;
-    app.innerHTML = `<main class="login"><img src="lamp.png" alt="" width="788" height="788"><div class="login-box"><div class="brand">${icon('sun')}<b>SolarStreetLink</b></div>
+    app.innerHTML = `<main class="login"><div class="login-art">${ART.scene()}</div><div class="login-box"><div class="brand">${icon('sun')}<b>SolarStreetLink</b></div>
       <h1>${t(setup ? 'setupH' : 'welcome')}</h1><p>${t(setup ? 'setupSub' : 'signinSub')}</p>
       <form id="login" novalidate>${setup ? `<label class="field"><span>${t('uName')}</span><input name="name" required maxlength="60" autocomplete="name"><small class="error" data-err="name"></small></label>` : ''}
       <label class="field"><span>${t('email')}</span><input type="email" name="email" required maxlength="120" autocomplete="username" spellcheck="false"><small class="error" data-err="email"></small></label>
