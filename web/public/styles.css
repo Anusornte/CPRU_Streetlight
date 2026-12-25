@@ -81,6 +81,7 @@ a.kpi:hover { border-color: var(--accent); }
 .dot-off { background: var(--bad); border-radius: 2px; }
 .dash { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; }
 .dash > * { height: 500px; display: flex; flex-direction: column; }
+#map > div:only-child { height: 100%; }
 #map { flex: 1; min-height: 0; border-radius: 8px; z-index: 0; background: var(--hover); font: inherit; }
 .foot { color: var(--muted); font-size: 13px; margin-top: 8px; }
 [data-theme=dark] .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.85) contrast(.85); }

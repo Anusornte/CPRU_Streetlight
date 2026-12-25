@@ -282,7 +282,7 @@ function userFields(b, { password } = {}) {
 function checkNewPassword(pw) {
   if (typeof pw !== 'string' || pw.length < 8 || pw.length > 200) throw new BadRequest('password');
 }
-const publicUser = u => u && Object.fromEntries(USER_COLS.split(', ').map(c => [c, u[c]]));
+const publicUser = u => u && { ...Object.fromEntries(USER_COLS.split(', ').map(c => [c, u[c]])), map_key: process.env.GOOGLE_MAPS_KEY || null };
 const activeAdmins = async (exceptId = 0) => +(await db.query("SELECT count(*) FROM users WHERE role = 'admin' AND active AND id <> $1", [exceptId])).rows[0].count;
 
 // Who may use a route. Not listed: any signed-in user.
@@ -497,7 +497,8 @@ async function readBody(req) {
 
 const server = http.createServer(async (req, res) => {
   const send = (status, body, type = 'application/json') => {
-    res.writeHead(status, { 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY', 'Content-Type': type + (type.startsWith('image/') ? '' : '; charset=utf-8'), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    // Other sites get the domain only, never the page: OpenStreetMap and Google Maps need it to accept us.
+    res.writeHead(status, { 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Frame-Options': 'DENY', 'Content-Type': type + (type.startsWith('image/') ? '' : '; charset=utf-8'), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(body);
   };
   // Only the allowed host names: stops other websites from reading or changing the data through the browser.

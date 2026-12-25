@@ -87,6 +87,7 @@ services:
       - PORT=5180
       - ALLOWED_HOSTS=localhost:5180,127.0.0.1:5180,smartlight-cpru.com
       - TRUST_PROXY=1
+      - GOOGLE_MAPS_KEY=${GOOGLE_MAPS_KEY:-}      # empty: the map is OpenStreetMap
       - PGHOST=postgres
       - PGDATABASE=solar
       - PGUSER=solar_app

@@ -317,32 +317,102 @@
   const openButtons = main => $$('[data-open]', main).forEach(b => (b.onclick = () => details(devices.find(d => d.id === +b.dataset.open))));
   let map, mapView, repaint = null;
 
-  const pages = {
-    dashboard(main) {
-      const lit = devices.filter(d => d.state === 'on' && d.is_lighting).length, miss = devices.filter(d => d.latitude === null).length;
-      const attn = [...devices.filter(d => d.state === 'off').map(d => [d, badge(d), ago(d.updated)]),
-        ...devices.filter(d => d.state === 'on' && d.warning_flags).map(d => [d, `<span class="badge warn">${esc(d.warnings(t('warnNames'))[0])}</span>`, unit(d.battery_voltage, 2, 'V')])];
-      main.innerHTML = `${head('dashboard', t('dashSub'))}
-        <div class="kpis five">${kpi(t('total'), num(devices.length), '#/devices?')}${kpi(t('online'), num(count('on')), '#/devices?status=on', '<i class="dot-on"></i>')}${kpi(t('offline'), num(count('off')), '#/devices?status=off', '<i class="dot-off"></i>')}${kpi(t('noData'), num(count('wait')), '#/devices?status=wait', '<i class="dot-wait"></i>')}${kpi(t('lit'), num(lit), '')}</div>
-        <section class="card"><h2>${t('repOpen')}</h2><div class="tiers">${levelTiles('a')}</div></section>
-        <div class="dash">
-          <section class="card map-card"><h2>${t('locations')}</h2><div id="map"></div>${miss ? `<p class="foot">${t('noCoords', { n: miss })}</p>` : ''}</section>
-          <section class="card"><h2>${t('attention')}</h2>${attn.length ? `<ul class="attn">${attn.map(([d, b, x]) => `<li><button data-open="${d.id}"><span>${esc(d.name)}</span>${b}<small>${x}</small></button></li>`).join('')}</ul>` : `<p>${t(count('on') ? 'reportingGood' : 'noReports')}</p>`}</section>
-        </div>
-        <section class="card"><h2>${t('byArea')}</h2><p class="sub">${t('byAreaLive')}</p><div class="areas">${zones().map(z => { const l = devices.filter(d => d.zone === z); return `<a href="#/devices?area=${encodeURIComponent(z || '-')}"><span>${esc(areaName(z))}</span><b>${l.filter(d => d.state === 'on').length}/${l.length}</b>${ratio(l)}</a>`; }).join('')}</div></section>`;
-      openButtons(main);
-      const el = $('#map');
-      if (!window.L) { el.innerHTML = `<p class="empty">${t('mapFail')}</p>`; return; }
+  // ---------- Map: Google Maps when the server has a key, otherwise (or when Google refuses the key) OpenStreetMap ----------
+  const mapPoints = () => { const order = { wait: 0, on: 1, off: 2 }; return devices.filter(d => d.latitude !== null).sort((a, b) => order[a.state] - order[b.state]); };
+  const DOT = { on: '#12893a', off: '#d32f2f', wait: '#7b8794' }, HOME = [15.93, 102.015];
+  const dotTitle = d => `${d.name} · ${t(STATES[d.state][0])}`;
+  const openLamp = id => { const d = devices?.find(x => x.id === id); if (d) details(d); };
+
+  // Every new google.maps.Map is billed as one map load, so there is a single one per visit: it is kept when the page
+  // changes and only its dots are updated.
+  let gmap = null, googleLoad = null, googleOff = false;
+  const loadGoogle = () => (googleLoad ??= new Promise((ok, no) => {
+    window.googleMapsReady = ok;
+    window.gm_authFailure = () => { googleOff = true; gmap = null; no(new Error('Google Maps refused the key')); if ($('#map')) { $('#map').replaceChildren(); drawMap(); } };
+    const s = document.createElement('script');
+    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(user.map_key)}&v=quarterly&loading=async&callback=googleMapsReady&auth_referrer_policy=origin&region=TH&language=${state.lang}`;
+    s.onerror = () => no(new Error('Google Maps did not load'));
+    document.head.append(s);
+  }));
+  function googleMap(el) {
+    const G = google.maps, theme = document.documentElement.dataset.theme === 'dark' ? 'DARK' : 'LIGHT', pts = mapPoints();
+    if (gmap?.theme !== theme) {                                     // Google sets the colours only when a map is made
+      const old = gmap?.map, div = document.createElement('div');
+      el.replaceChildren(div);                                       // on the page first, so Google knows its size
+      gmap = { theme, div, dots: new Map(), map: new G.Map(div, {
+        colorScheme: theme, center: old?.getCenter() || { lat: HOME[0], lng: HOME[1] }, zoom: old?.getZoom() || 14, mapTypeId: old?.getMapTypeId() || 'roadmap',
+        gestureHandling: 'cooperative', mapTypeControl: true, streetViewControl: true, fullscreenControl: true, clickableIcons: false }) };
+      if (!old && pts.length) { const b = new G.LatLngBounds(); pts.forEach(d => b.extend({ lat: d.latitude, lng: d.longitude })); gmap.fit = b; }
+    }
+    if (gmap.div.parentNode !== el) el.replaceChildren(gmap.div);
+    if (gmap.fit) { gmap.map.fitBounds(gmap.fit, 18); gmap.fit = null; }
+    const seen = new Set(), order = { wait: 0, on: 1, off: 2 };
+    pts.forEach(d => {
+      seen.add(d.id);
+      const look = [d.latitude, d.longitude, d.state, dotTitle(d)].join('|'), had = gmap.dots.get(d.id);
+      if (had?.look === look) return;
+      const o = { position: { lat: d.latitude, lng: d.longitude }, title: dotTitle(d), zIndex: order[d.state],
+        icon: { path: G.SymbolPath.CIRCLE, scale: d.state === 'off' ? 8 : 6, fillColor: DOT[d.state], fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2 } };
+      if (had) { had.dot.setOptions(o); had.look = look; return; }
+      const dot = new G.Marker({ ...o, map: gmap.map });
+      dot.addListener('click', () => openLamp(d.id));
+      gmap.dots.set(d.id, { dot, look });
+    });
+    gmap.dots.forEach((x, id) => { if (!seen.has(id)) { x.dot.setMap(null); gmap.dots.delete(id); } });
+  }
+  function osmMap(el) {
+    if (!window.L) { el.innerHTML = `<p class="empty">${t('mapFail')}</p>`; return; }
+    const pts = mapPoints();
+    if (!map) {
       map = L.map(el, { scrollWheelZoom: false });
-      // OpenStreetMap refuses requests that do not name the website, so the domain (not the page) is sent with them.
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, referrerPolicy: 'strict-origin-when-cross-origin', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
-      const order = { wait: 0, on: 1, off: 2 }, pts = devices.filter(d => d.latitude !== null).sort((a, b) => order[a.state] - order[b.state]);
-      const color = { on: '#12893a', off: '#d32f2f', wait: '#7b8794' };
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
       if (mapView) map.setView(mapView.center, mapView.zoom);
       else if (pts.length) map.fitBounds(pts.map(d => [d.latitude, d.longitude]), { padding: [18, 18] });
-      else map.setView([15.93, 102.015], 14);
-      pts.forEach(d => L.circleMarker([d.latitude, d.longitude], { radius: d.state === 'off' ? 8 : 6, weight: 2, color: '#fff', fillOpacity: 1, fillColor: color[d.state] }).addTo(map)
-        .bindTooltip(`${esc(d.name)} · ${t(STATES[d.state][0])}`).on('click', () => details(d)));
+      else map.setView(HOME, 14);
+      map.dots = L.layerGroup().addTo(map);
+    }
+    map.dots.clearLayers();
+    pts.forEach(d => L.circleMarker([d.latitude, d.longitude], { radius: d.state === 'off' ? 8 : 6, weight: 2, color: '#fff', fillOpacity: 1, fillColor: DOT[d.state] }).addTo(map.dots)
+      .bindTooltip(esc(dotTitle(d))).on('click', () => openLamp(d.id)));
+  }
+  function drawMap() {
+    const el = $('#map');
+    if (!el || !user) return;
+    if (googleOff || !user.map_key) return osmMap(el);
+    if (window.google?.maps?.Map) return googleMap(el);
+    loadGoogle().then(drawMap, e => { console.warn(e.message); googleOff = true; if (!map) drawMap(); });
+  }
+
+  const pages = {
+    dashboard(main) {
+      const html = () => {
+        const lit = devices.filter(d => d.state === 'on' && d.is_lighting).length, miss = devices.filter(d => d.latitude === null).length;
+        const attn = [...devices.filter(d => d.state === 'off').map(d => [d, badge(d), ago(d.updated)]),
+          ...devices.filter(d => d.state === 'on' && d.warning_flags).map(d => [d, `<span class="badge warn">${esc(d.warnings(t('warnNames'))[0])}</span>`, unit(d.battery_voltage, 2, 'V')])];
+        return `${head('dashboard', t('dashSub'))}
+          <div class="kpis five">${kpi(t('total'), num(devices.length), '#/devices?')}${kpi(t('online'), num(count('on')), '#/devices?status=on', '<i class="dot-on"></i>')}${kpi(t('offline'), num(count('off')), '#/devices?status=off', '<i class="dot-off"></i>')}${kpi(t('noData'), num(count('wait')), '#/devices?status=wait', '<i class="dot-wait"></i>')}${kpi(t('lit'), num(lit), '')}</div>
+          <section class="card"><h2>${t('repOpen')}</h2><div class="tiers">${levelTiles('a')}</div></section>
+          <div class="dash">
+            <section class="card map-card"><h2>${t('locations')}</h2><div id="map"></div>${miss ? `<p class="foot">${t('noCoords', { n: miss })}</p>` : ''}</section>
+            <section class="card"><h2>${t('attention')}</h2>${attn.length ? `<ul class="attn">${attn.map(([d, b, x]) => `<li><button data-open="${d.id}"><span>${esc(d.name)}</span>${b}<small>${x}</small></button></li>`).join('')}</ul>` : `<p>${t(count('on') ? 'reportingGood' : 'noReports')}</p>`}</section>
+          </div>
+          <section class="card"><h2>${t('byArea')}</h2><p class="sub">${t('byAreaLive')}</p><div class="areas">${zones().map(z => { const l = devices.filter(d => d.zone === z); return `<a href="#/devices?area=${encodeURIComponent(z || '-')}"><span>${esc(areaName(z))}</span><b>${l.filter(d => d.state === 'on').length}/${l.length}</b>${ratio(l)}</a>`; }).join('')}</div></section>`;
+      };
+      main.innerHTML = html();
+      openButtons(main);
+      drawMap();
+      // New data: everything but the map is replaced, so the map keeps its place, zoom and full screen.
+      repaint = () => {
+        const fresh = document.createElement('div');
+        fresh.innerHTML = html();
+        [...fresh.children].forEach((n, i) => { if (!n.matches('.dash')) main.children[i].replaceWith(n); });
+        const [mapCard, side] = $('.dash', main).children, [newMapCard, newSide] = $('.dash', fresh).children;
+        side.replaceWith(newSide);
+        $('.foot', mapCard)?.remove();
+        if ($('.foot', newMapCard)) mapCard.append($('.foot', newMapCard));
+        openButtons(main);
+        drawMap();
+      };
     },
 
     devices(main) {
