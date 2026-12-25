@@ -332,6 +332,12 @@ table.users tr.off td { color: var(--muted); }
 table.users .act { text-align: right; white-space: nowrap; }
 .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .form-grid.one { grid-template-columns: minmax(0, 1fr); }
+/* Account form: every field keeps its place at any width, also when an error text appears */
+.form-grid.user { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 20px; }
+.form-grid.user .radio, .form-grid.user .check { grid-column: 1 / -1; }
+.form-grid.user .radio { gap: 8px 24px; margin-bottom: 10px; }
+.form-grid.user .field .error { display: block; min-height: 1.5em; }
+@media (max-width: 560px) { .form-grid.user { grid-template-columns: minmax(0, 1fr); } }
 .radio { flex-wrap: wrap; }
 .radio small { flex-basis: 100%; color: var(--muted); }
 label.check { display: flex; align-items: center; gap: 8px; align-self: end; padding-bottom: 8px; }

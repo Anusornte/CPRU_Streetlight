@@ -665,7 +665,7 @@
   // Add (u empty) or edit an account.
   function userDialog(u) {
     const self = u?.id === user.id;
-    openDialog(t(u ? 'editUser' : 'addUser'), `<form id="uf" novalidate><div class="form-grid">
+    openDialog(t(u ? 'editUser' : 'addUser'), `<form id="uf" novalidate><div class="form-grid user">
       <label class="field"><span>${t('uName')}</span><input name="name" value="${esc(u?.name || '')}" required maxlength="60" autocomplete="off"><small class="error" data-err="name"></small></label>
       <label class="field"><span>${t('email')}</span><input type="email" name="email" value="${esc(u?.email || '')}" required maxlength="120" autocomplete="off" spellcheck="false"><small>${t('emailHelp')}</small><small class="error" data-err="email"></small></label>
       <fieldset class="radio"><legend>${t('uRole')}</legend>${['viewer', 'operator', 'admin'].map(r => `<label><input type="radio" name="role" value="${r}" ${(u?.role || 'viewer') === r ? 'checked' : ''} ${self ? 'disabled' : ''}> ${t(r)}</label>`).join('')}<small>${t('roleHelp')}</small></fieldset>
