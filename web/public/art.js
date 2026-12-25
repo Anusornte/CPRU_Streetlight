@@ -1,21 +1,28 @@
 // Pictures drawn as SVG: the campus path with solar street lights (sign-in page) and the strip on the dashboard.
 // The colours come from styles.css (.art), so the light theme shows early evening and the dark theme shows night.
 const ART = (() => {
-  // One all-in-one solar street light: foot at 0,0, about 660 high. A long thin panel lies tilted on a dark pole,
-  // the LEDs are under its raised end, which points to the left. at(u, v): u from the low to the raised end, v from the back to the front edge.
-  const at = (u, v) => `${Math.round(128 - 342 * u - v * (30 + 6 * u))} ${Math.round(-528 - 132 * u + v * (34 + 4 * u))}`;
+  // The campus lamp (LCS-XY, 80 W form): foot at 0,0, about 650 high, seen from below. The panel lies tilted on a dark pole:
+  // LED blocks under the raised end (left), solar panel, controller and battery box at the pole, solar panel at the low end.
+  const xy = (u, v, dy = 0) => [Math.round(170 - 342 * u - v * (44 + 6 * u)), Math.round(-500 - 135 * u + v * (36 + 2 * u)) + dy];
+  const at = (u, v, dy) => xy(u, v, dy).join(' ');   // u from the low to the raised end, v from the back to the front edge
   const part = (u1, u2, v1, v2) => `M${at(u1, v1)}L${at(u2, v1)}L${at(u2, v2)}L${at(u1, v2)}z`;
-  const leds = [0, 1, 2, 3, 4].flatMap(n => [[.12, .46], [.54, .88]].map(([v1, v2]) => part(.53 + n * .088, .53 + n * .088 + .074, v1, v2))).join('');
+  const line = (u1, v1, u2, v2) => `M${at(u1, v1)}L${at(u2, v2)}`;
+  const cells = (u1, u2) => `<path d="${part(u1, u2, .1, .9)}" fill="var(--a-panel)"/><path d="${line(u1, .5, u2, .5)}${[1, 2].map(n => line(u1 + (u2 - u1) * n / 3, .1, u1 + (u2 - u1) * n / 3, .9)).join('')}" stroke="var(--a-panel-line)" stroke-width="2"/>`;
+  const blocks = [0, 1, 2].map(n => .7 + n * .089);
   const lampDefs = `<defs>
     <linearGradient id="art-beam" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--a-glow)" stop-opacity=".5"/><stop offset="1" stop-color="var(--a-glow)" stop-opacity=".04"/></linearGradient>
-    <g id="art-light"><path d="M${at(.97, 1)}L${at(.52, 1)}L30 0H-390z" fill="url(#art-beam)"/><ellipse cx="-180" cy="2" rx="212" ry="22" fill="var(--a-glow)" opacity=".4"/></g>
+    <g id="art-light"><path d="M${at(.97, 1)}L${at(.69, 1)}L50 0H-350z" fill="url(#art-beam)"/><ellipse cx="-150" cy="2" rx="202" ry="22" fill="var(--a-glow)" opacity=".4"/></g>
     <g id="art-lamp">
-      <path d="M0 0V-535" stroke="var(--a-pole)" stroke-width="16"/><path d="M5 0V-535" stroke="var(--a-pole-shade)" stroke-width="6"/>
-      <path d="M-24 0h48l-7-16h-34z" fill="var(--a-pole-shade)"/>
-      <path d="${part(0, 1, 0, 1)}" fill="var(--a-body)" stroke="var(--a-rim)" stroke-width="7" stroke-linejoin="round"/>
-      <path d="${part(.3, .5, .12, .88)}" fill="var(--a-panel)"/><path d="M${at(.365, .12)}L${at(.365, .88)}M${at(.435, .12)}L${at(.435, .88)}M${at(.3, .5)}L${at(.5, .5)}" stroke="var(--a-panel-line)" stroke-width="2.500"/>
-      <path d="${leds}" fill="var(--a-bulb)"/>
-      <path d="M-22-548L34-528l-10 26q-24 12-46-4z" fill="var(--a-pole)"/><path d="M-13-512h26v44h-26z" fill="var(--a-pole-shade)"/>
+      <path d="M0 0V-500" stroke="var(--a-pole)" stroke-width="17"/><path d="M5 0V-500" stroke="var(--a-pole-shade)" stroke-width="7"/><path d="M-24 0h48l-7-16h-34z" fill="var(--a-pole-shade)"/>
+      <path d="${[.08, .24, .4, .56, .72, .88].map(v => { const [x, y] = xy(1.01, v); return `M${x} ${y}l-7-27`; }).join('')}" stroke="var(--a-rim)" stroke-width="2"/>
+      <path d="${part(0, 1, 0, 1)}" fill="var(--a-body)"/>${cells(.03, .16)}${cells(.51, .68)}
+      <path d="${part(.69, .97, .06, .94)}" fill="var(--a-rim)"/><path d="${blocks.map(u => part(u, u + .072, .12, .88)).join('')}" fill="var(--a-bulb)"/>
+      <path d="${blocks.map(u => line(u, .5, u + .072, .5) + line(u + .036, .12, u + .036, .88)).join('')}" stroke="var(--a-rim)" stroke-width="1.200"/>
+      <path d="${line(0, 1, 1, 1)}" stroke="var(--a-rim)" stroke-width="4"/>
+      <path d="M${at(.5, .04)}L${at(.13, .04)}L${at(.18, .9)}L${at(.2, 1, 8)}Q${at(.24, 1, 20)} ${at(.31, 1, 20)}L${at(.42, 1, 12)}L${at(.5, 1)}z" fill="var(--a-box)"/><path d="M${at(.36, .1)}Q${at(.3, .7)} ${at(.21, .92, 4)}M${at(.49, .1)}L${at(.49, .95)}" fill="none" stroke="var(--a-box-line)" stroke-width="2.500"/>
+      <path d="${line(0, 0, 1, 0)}" stroke="var(--a-edge)" stroke-width="9"/><path d="${line(1, 0, 1, 1)}${line(0, 0, 0, 1)}" stroke="var(--a-cap)" stroke-width="13" stroke-linecap="round"/>
+      <circle cx="-12" cy="-524" r="21" fill="var(--a-cap)"/><path d="M-14-532q14-10 28 0v92h-28z" fill="var(--a-pole)"/><path d="M4-534q6 0 10 3v91H4z" fill="var(--a-pole-shade)"/><path d="M-14-440h28" stroke="var(--a-cap)" stroke-width="3"/>
+      <circle cx="-4" cy="-500" r="3.500" fill="var(--a-rim)"/><circle cx="-4" cy="-464" r="3.500" fill="var(--a-rim)"/><circle cx="-22" cy="-528" r="3.500" fill="var(--a-rim)"/>
     </g></defs>`;
   const lamp = (x, y, s, flip) => { const place = `transform="translate(${x} ${y}) scale(${flip ? -s : s} ${s})"`; return [`<use href="#art-light" ${place}/>`, `<use href="#art-lamp" ${place}/>`]; };
   const lamps = list => { const l = list.map(a => lamp(...a)); return l.map(x => x[0]).join('') + l.map(x => x[1]).join(''); };
@@ -30,7 +37,7 @@ const ART = (() => {
   const cloud = (x, y, s) => `<path transform="translate(${x} ${y}) scale(${s})" d="M-70 0a22 22 0 0 1 4-43 36 36 0 0 1 66-14 28 28 0 0 1 44 18A20 20 0 0 1 72 0z" fill="var(--a-cloud)"/>`;
   const stars = pts => `<g class="art-stars" fill="var(--a-star)">${pts.map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}"/>`).join('')}</g>`;
 
-  const scene = () => `<svg class="art" viewBox="0 0 800 1000" preserveAspectRatio="xMidYMax slice" aria-hidden="true">${lampDefs}
+  const scene = () => `<svg class="art" viewBox="0 0 800 1000" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">${lampDefs}
     <rect width="800" height="1000" fill="var(--a-sky1)"/><circle cx="236" cy="560" r="470" fill="var(--a-sky2)"/><circle cx="236" cy="560" r="320" fill="var(--a-sky3)"/><circle cx="236" cy="560" r="190" fill="var(--a-sky4)"/><circle cx="236" cy="560" r="62" fill="var(--a-sun)"/>
     ${stars([[90, 90, 3], [210, 170, 2], [330, 70, 2.5], [452, 190, 3], [580, 96, 2], [690, 210, 3], [742, 70, 2], [130, 270, 2], [388, 300, 2]])}
     ${cloud(150, 330, 1)}${cloud(430, 232, .8)}${cloud(330, 455, .6)}
@@ -40,7 +47,7 @@ const ART = (() => {
     <path d="M0 768h800v232H0z" fill="var(--a-lawn1)"/><path d="M0 852c200-46 560-52 800-8v156H0z" fill="var(--a-lawn2)"/>
     <path d="M389 772h22c18 70 96 140 226 228H120c144-84 246-160 269-228z" fill="var(--a-path)"/><path d="M398 772h4c2 70 8 150 14 228h-52c18-78 32-158 34-228z" fill="var(--a-path-line)"/>
     ${tree(40, 880, 1.500)}${tree(770, 850, 1.250)}
-    ${lamps([[322, 818, .25, 1], [490, 824, .27], [228, 884, .48, 1], [664, 968, .98]])}</svg>`;
+    ${lamps([[322, 818, .25, 1], [490, 824, .27], [228, 884, .48, 1], [606, 968, .98]])}</svg>`;
 
   const strip = () => `<svg class="art" viewBox="0 0 900 170" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">${lampDefs}
     <circle cx="640" cy="120" r="150" fill="var(--a-sky2)"/><circle cx="640" cy="120" r="96" fill="var(--a-sky3)"/><circle cx="640" cy="120" r="26" fill="var(--a-sun)"/>
