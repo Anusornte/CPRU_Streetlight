@@ -128,9 +128,10 @@
       ${card(t('location'), d.latitude === null ? row(t('lat') + ' / ' + t('lng'), t('missing')) : row(t('lat'), d.latitude) + row(t('lng'), d.longitude) + `<div><a target="_blank" rel="noopener" href="${esc(d.map_url)}">${t('openMap')}</a></div>`)}
       ${d.note || d.edited_at ? card(t('noteH'), (d.note ? `<p class="note">${esc(d.note)}</p>` : '') + (d.edited_at ? row(t('editedAt'), date(d.edited_at, { dateStyle: 'medium', timeStyle: 'short' })) : '')) : ''}
       ${d.imei ? `<section class="mini"><h3>${t('alarmsH')}</h3><div id="alarms"><p class="empty">${t('loading')}</p></div></section>` : ''}
-      </div>`, (isAdmin() ? `<button class="btn" id="edit">${t('uEdit')}</button>` : '') + (has ? `<button class="btn" id="graphs">${t('history')}</button>` : ''));
+      </div>`, (d.imei ? `<button class="btn primary" id="adj" ${canControl() ? '' : `disabled title="${t('operatorOnly')}"`}>${t('adjust')}</button>` : '') + (isAdmin() ? `<button class="btn" id="edit">${t('uEdit')}</button>` : '') + (has ? `<button class="btn" id="graphs">${t('history')}</button>` : ''));
     if (has) $('#graphs').onclick = () => graphs(d);
     if (isAdmin()) $('#edit').onclick = () => lampDialog(d);
+    if (d.imei) $('#adj').onclick = () => controlDialog(d);
     if (d.imei) getJson('/api/alarms?imei=' + d.imei).then(list => {
       const box = $('#alarms');
       if (!box) return;
@@ -138,34 +139,66 @@
     }).catch(() => { const box = $('#alarms'); if (box) box.innerHTML = `<p class="notice">${t('liveNoServer')}</p>`; });
   }
 
-  // Adjust light, as in the draft: on, off, dim or back to the lamp's own schedule. Node-RED sends it over MQTT.
+  // Adjust light: turn on, turn off, dim or back to the lamp's own schedule. Node-RED sends it over MQTT.
+  // The window itself shows what happened to the command. Nothing is chosen at first, so one click cannot switch a light.
   function controlDialog(d) {
-    let style = 'on';
-    openDialog(`${t('adjust')}: ${d.name}`, `${d.state === 'on' ? '' : `<p class="notice">${t('offWarnLive')}</p>`}
-      <div class="segment" role="group" aria-label="${t('light')}">${[['on', 'turnOn'], ['off', 'turnOff'], ['dim', 'dim'], ['auto', 'cmdAuto']].map(([s, k]) => `<button data-style="${s}">${t(k)}</button>`).join('')}</div>
-      <label class="field" id="power-field"><span>${t('brightness')}: <output id="pv"></output></span><input type="range" id="power" min="10" max="90" step="10" value="50"></label>
-      <label class="check"><input type="checkbox" id="hold"> ${t('holdBox')}</label><small class="muted">${t('holdHelp')}</small>
-      <p class="error" id="cmd-err"></p>`,
-      `<button class="btn primary" id="ok" ${canControl() ? '' : 'disabled'}>${t('send')}</button>`, false);
+    let style = '', busy = false, again = false;
+    const label = (s, power) => (s === 'dim' ? t('dimTo', { n: power }) : t({ on: 'cmdOn', off: 'cmdOff', auto: 'cmdAuto' }[s] || 'send'));
+    openDialog(`${t('adjust')}: ${d.name}`, `<div class="adj">
+      <p class="last">${t('lastReport')}: ${d.updated ? `<b>${t(d.is_lighting ? 'turnOn' : 'turnOff')}</b>, <span title="${date(d.updated)}">${ago(d.updated)}</span>` : t('noData')}</p>
+      ${d.state === 'on' ? '' : `<p class="notice">${t('offWarnLive')}</p>`}
+      <div class="segment" role="group" aria-label="${t('light')}">${[['on', 'cmdOn'], ['off', 'cmdOff'], ['dim', 'dim'], ['auto', 'cmdAuto']].map(([s, k]) => `<button data-style="${s}">${t(k)}</button>`).join('')}</div>
+      <div class="adj-more">
+        <p class="sub" id="adj-hint"></p>
+        <label class="field" id="power-field"><span>${t('brightness')}: <output id="pv"></output></span><input type="range" id="power" min="10" max="90" step="10" value="50"></label>
+        <fieldset class="how-long" id="how-long"><legend>${t('howLong')}</legend>
+          <label><input type="radio" name="hold" value="" checked> ${t('hold5')}</label>
+          <label><input type="radio" name="hold" value="1"> ${t('holdKeep')}</label></fieldset>
+      </div>
+      <div class="cmd-box"><p id="cmd-state" role="status" data-lamp="${d.id}"></p><p id="cmd-err" role="alert"></p></div></div>`,
+      `<button class="btn primary" id="ok">${t('send')}</button>`, false);
+    const box = $('#cmd-state'), ok = $('#ok'), power = $('#power');
+    const say = (text, look = '') => { box.textContent = look === 'bad' ? '' : text; box.className = look; $('#cmd-err').textContent = look === 'bad' ? text : ''; };
     const sync = () => {
-      $$('[data-style]', dlg).forEach(b => b.setAttribute('aria-pressed', b.dataset.style === style));
-      $('#power').disabled = style !== 'dim'; $('#hold').disabled = style === 'auto';
-      $('#pv').textContent = style === 'auto' ? '–' : (style === 'on' ? 100 : style === 'off' ? 0 : $('#power').value) + '%';
+      $$('[data-style]', dlg).forEach(b => { b.setAttribute('aria-pressed', b.dataset.style === style); b.disabled = busy; });
+      $('#power-field').hidden = style !== 'dim';
+      $('#how-long').hidden = !style || style === 'auto';
+      $('#how-long').disabled = power.disabled = busy;
+      $('#adj-hint').textContent = style === 'auto' ? t('autoHint') : style ? '' : t('chooseHint');
+      $('#pv').textContent = power.value + '%'; power.setAttribute('aria-valuetext', power.value + '%');
+      ok.textContent = again ? t('tryAgain') : label(style, power.value);
+      ok.disabled = busy || !style || !canControl();
     };
-    $$('[data-style]', dlg).forEach(b => (b.onclick = () => { style = b.dataset.style; sync(); }));
-    $('#power').oninput = sync;
+    const change = () => { again = false; say(''); sync(); };
+    // Waits for the lamp's answer to one command and shows it here, or as a message when this window was closed.
+    const follow = async (id, name) => {
+      busy = true; say(t('cmdWaiting', { a: name }), 'wait'); sync();
+      const c = await lampAnswer(d, id);
+      if (!box.isConnected) return;
+      busy = false; again = c?.status !== 'confirmed' && !!style;
+      say(c?.status === 'confirmed' ? t('cmdAccepted', { a: name }) : answerText(c), c?.status === 'confirmed' ? 'good' : 'bad');
+      sync();
+      if (style) ok.focus();
+    };
+    $$('[data-style]', dlg).forEach(b => (b.onclick = () => { style = b.dataset.style; change(); }));
+    power.oninput = change; $('#how-long').onchange = change;
     sync();
-    $('#ok').onclick = async () => {
-      $('#cmd-err').textContent = '';
-      const body = { device_id: d.id, action: style === 'dim' ? 'on' : style };
-      if (style !== 'auto') body.hold = $('#hold').checked;
-      if (body.action === 'on') body.brightness = style === 'dim' ? +$('#power').value : 100;
-      $('#ok').disabled = true;
+    $('[data-style]', dlg).focus();
+    ok.onclick = async () => {
+      const body = { device_id: d.id, action: style === 'dim' ? 'on' : style }, name = label(style, power.value);
+      if (style !== 'auto') body.hold = !!$('[name=hold]:checked', dlg).value;
+      if (body.action === 'on') body.brightness = style === 'dim' ? +power.value : 100;
+      busy = true; say(t('cmdSending'), 'wait'); sync();
       const r = await sendJson('POST', '/api/commands', body).catch(() => ({ ok: false }));
-      if ($('#ok')) $('#ok').disabled = false;
-      if (!r.ok) return ($('#cmd-err').textContent = errorText(r));
-      toast(t('cmdQueued')); lampAnswer(d, r.id);
+      if (r.ok) return follow(r.id, name);
+      if (!box.isConnected) return;
+      busy = false; say(sendError(r), 'bad'); sync(); ok.focus();
     };
+    // Opened again while the lamp still has a command to answer: keep showing that one.
+    getJson('/api/commands?device=' + d.id).then(([c]) => {
+      if (!box.isConnected || busy || !c || !['pending', 'sent'].includes(c.status) || Date.now() - new Date(c.created_at) > 12e4) return;
+      follow(c.id, c.action === 'on' && c.params?.brightness < 100 ? label('dim', c.params.brightness) : ['on', 'off', 'auto'].includes(c.action) ? label(c.action) : t('cmdOther'));
+    }).catch(() => {});
   }
 
   // Add (d empty) or edit one lamp. Every field of the devices table that a person keeps up to date.
@@ -338,12 +371,12 @@
     edit: { label: 'edit', ok: d => !!d.imei && canControl(), run: d => settingsDialog(d) },
     refresh: { label: 'refresh', ok: d => !!d.imei && canControl(), run: async d => {
       const r = await sendJson('POST', '/api/commands', { device_id: d.id, action: 'refresh' }).catch(() => ({ ok: false }));
-      toast(r.ok ? t('cmdQueued') : errorText(r));
+      toast(r.ok ? t('cmdQueued') : sendError(r));
       if (r.ok) lampAnswer(d, r.id);
     } },
     del: { label: 'del', ok: () => isAdmin(), run: d => removeDialog(d) },
   };
-  const rowActions = d => Object.entries(ROW_ACTIONS).map(([a, x]) => `<button class="icon-btn ${a === 'del' ? 'red' : ''}" data-act="${a}" data-id="${d.id}" title="${t(x.label)}" aria-label="${t(x.label)}: ${esc(d.name)}" ${x.ok(d) ? '' : 'disabled'}>${icon(a)}</button>`).join('');
+  const rowActions = d => Object.entries(ROW_ACTIONS).map(([a, x]) => `<button class="icon-btn ${a === 'del' ? 'red' : a === 'adjust' ? 'named' : ''}" data-act="${a}" data-id="${d.id}" title="${t(x.label)}" aria-label="${t(x.label)}: ${esc(d.name)}" ${x.ok(d) ? '' : 'disabled'}>${icon(a)}${a === 'adjust' ? `<span>${t(x.label)}</span>` : ''}</button>`).join('');
   const openButtons = main => $$('[data-open]', main).forEach(b => (b.onclick = () => details(devices.find(d => d.id === +b.dataset.open))));
   let map, mapView, repaint = null;
 
@@ -575,16 +608,26 @@
   };
 
   // ---------- Light control ----------
-  // Checks every 3 s until the lamp has answered a command (at most 3 minutes), then shows the result as a message.
-  async function lampAnswer(d, id) {
-    for (let n = 0; n < 60; n++) {
-      const c = (await getJson('/api/commands?device=' + d.id).catch(() => [])).find(x => x.id === id);
-      if (c && c.status !== 'pending' && c.status !== 'sent') {
-        toast(`${d.name}: ` + (c.status === 'confirmed' ? t('cmdDone') : t('cs_' + c.status) + (c.vendor_message ? ` (${c.vendor_message})` : '')), 8000);
-        return;
-      }
+  // Checks every 3 s until the lamp has answered a command (at most 3 minutes) and returns that command, or null.
+  // The result is a message, except when the Adjust light window of this lamp is open: it shows the result itself.
+  const following = new Map();
+  const answerText = c => (c?.status === 'confirmed' ? t('cmdDone') : !c || c.status === 'not_confirmed' || /^no result/.test(c.vendor_message) ? t('cmdNoAnswer')
+    : /^(not sent|still waiting)/.test(c.vendor_message) ? t('cmdNotSent') : t('cmdRefused'));
+  const sendError = r => { const e = errorText(r); return e === t('liveNoServer') ? t('cmdNoServer') : e; };
+  function lampAnswer(d, id) {
+    if (!following.has(id)) following.set(id, waitAnswer(d, id).finally(() => following.delete(id)));
+    return following.get(id);
+  }
+  async function waitAnswer(d, id) {
+    let c = null;
+    for (let n = 0; n < 60 && user; n++) {
+      c = (await getJson('/api/commands?device=' + d.id).catch(() => [])).find(x => x.id === id);
+      if (c && c.status !== 'pending' && c.status !== 'sent') break;
+      c = null;
       await new Promise(r => setTimeout(r, 3000));
     }
+    if (user && !$(`#cmd-state[data-lamp="${d.id}"]`)) toast(`${d.name}: ${answerText(c)}`, 8000);
+    return c;
   }
 
   // Lamp settings, not for viewers: admins and operators can read them from the lamp and change the lighting schedule.
