@@ -306,7 +306,7 @@
   const ROW_ACTIONS = {
     details: { label: 'details', ok: () => true, run: d => details(d) },
     adjust: { label: 'adjust', ok: d => !!d.imei && canControl(), run: d => controlDialog(d) },
-    edit: { label: 'edit', ok: d => !!d.imei, run: d => settingsDialog(d) },
+    edit: { label: 'edit', ok: d => !!d.imei && canControl(), run: d => settingsDialog(d) },
     refresh: { label: 'refresh', ok: d => !!d.imei && canControl(), run: async d => {
       const r = await sendJson('POST', '/api/commands', { device_id: d.id, action: 'refresh' }).catch(() => ({ ok: false }));
       toast(r.ok ? t('cmdQueued') : errorText(r));
@@ -468,7 +468,7 @@
     if (list.some(c => c.status === 'pending' || c.status === 'sent')) watchCommands.id = setTimeout(() => watchCommands(d, box), 3000);
   }
 
-  // Lamp settings: everyone can look; admins and operators can read them from the lamp and change the lighting schedule.
+  // Lamp settings, not for viewers: admins and operators can read them from the lamp and change the lighting schedule.
   async function settingsDialog(d) {
     const box = () => $('#set-body');
     openDialog(`${t('lampSettings')}: ${d.name}`, `<div id="set-body"><p class="empty">${t('loading')}</p></div>`,
