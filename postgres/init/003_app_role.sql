@@ -9,4 +9,5 @@ GRANT UPDATE ON users, areas, devices, faults, repair_orders, repair_rules, ener
 GRANT UPDATE (status, vendor_code, vendor_message, result, sent_at, finished_at) ON commands TO solar_app;
 GRANT DELETE ON api_usage TO solar_app;   -- rows older than a day are no longer needed
 GRANT INSERT, UPDATE, DELETE ON sessions TO solar_app;   -- sign-in and sign-out
+GRANT INSERT, UPDATE, DELETE ON parameter_sets TO solar_app;
 COMMIT;

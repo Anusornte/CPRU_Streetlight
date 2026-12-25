@@ -370,7 +370,7 @@ const activeAdmins = async (exceptId = 0) => +(await db.query("SELECT count(*) F
 
 // Who may use a route. Not listed: any signed-in user.
 const PUBLIC = new Set(['GET /api/session', 'POST /api/login', 'POST /api/logout', 'POST /api/setup']);
-const OPERATOR = new Set(['POST /api/commands', 'GET /api/settings/all', 'GET /api/settings/batch', 'POST /api/settings/batch', 'POST /api/settings/stop', 'POST /api/repairs/next']);   // admin too
+const OPERATOR = new Set(['POST /api/commands', 'GET /api/settings/all', 'GET /api/settings/batch', 'POST /api/settings/batch', 'POST /api/settings/stop', 'GET /api/settings/sets', 'POST /api/settings/sets', 'DELETE /api/settings/sets', 'POST /api/repairs/next']);   // admin too
 const ADMIN = new Set(['POST /api/devices', 'PUT /api/devices', 'DELETE /api/devices', 'GET /api/users', 'POST /api/users', 'PUT /api/users', 'POST /api/users/password', 'PUT /api/repairs/rules']);
 
 const api = {
@@ -505,6 +505,26 @@ const api = {
   'GET /api/settings/all': async () => {
     const edit = SETTINGS.filter(f => f.edit), { rows } = await db.query('SELECT device_id, registers FROM device_settings');
     return { fields: edit, lamps: Object.fromEntries(rows.map(r => [r.device_id, edit.map(f => fromRegister(f, r.registers[f.reg - 200]))])) };
+  },
+  // Values saved by name. Saving under a used name needs replace: true.
+  'GET /api/settings/sets': async () => (await db.query('SELECT id, name, settings AS values FROM parameter_sets ORDER BY lower(name)')).rows,
+  'POST /api/settings/sets': async (q, b, ctx) => {
+    const name = typeof b.name === 'string' ? b.name.trim() : '';
+    if (!name || name.length > 60) throw new BadRequest('name');
+    changeSettings(SETTINGS.map(() => 0), b.values);                    // only checks the values
+    if (!Object.keys(b.values).length) throw new BadRequest('noChange');
+    const { rows } = await db.query(`INSERT INTO parameter_sets (name, settings, updated_by) VALUES ($1, $2, $3)
+      ON CONFLICT (lower(name)) DO ${b.replace === true ? 'UPDATE SET name = EXCLUDED.name, settings = EXCLUDED.settings, updated_by = EXCLUDED.updated_by, updated_at = now()' : 'NOTHING'} RETURNING id`, [name, b.values, ctx.user.id]);
+    if (!rows.length) return { status: 409, error: 'used', message: 'setUsed' };
+    log(`${ctx.user.email} saved parameters "${name}" ${JSON.stringify(b.values)}`);
+    return { id: rows[0].id };
+  },
+  'DELETE /api/settings/sets': async (q, b, ctx) => {
+    if (!isId(q.get('id'))) return null;
+    const { rows } = await db.query('DELETE FROM parameter_sets WHERE id = $1 RETURNING name', [q.get('id')]);
+    if (!rows.length) return null;
+    log(`${ctx.user.email} deleted parameters "${rows[0].name}"`);
+    return { ok: true };
   },
   'GET /api/settings/batch': async () => batchView(batch),
   'POST /api/settings/batch': async (q, b, ctx) => {

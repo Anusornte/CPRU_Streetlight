@@ -524,3 +524,11 @@ a.tier > span { grid-row: 2; }
 @media (max-width: 480px) { .bulk .num-in input { width: 58px; padding-inline: 6px; } .bulk table.set th, .bulk table.set td { padding-inline: 3px; } }
 .btn[hidden] { display: none; }
 .bulk .num-in input:not(:placeholder-shown), .bulk table.set select:has(option:not([value=""]):checked) { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.sets { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: end; padding: 12px; margin-bottom: 12px; background: var(--hover); border-radius: 8px; }
+.sets .field { margin: 0; min-width: 0; }
+.sets .field select, .sets .field input { width: 100%; background-color: var(--surface); }
+.sets #set-save { grid-column: 2 / -1; }
+.sets p { grid-column: 1 / -1; margin: 0; font-size: 14px; }
+.sets p:empty { display: none; }
+.sets p.good { color: var(--good-ink); }
+@media (max-width: 480px) { .sets { grid-template-columns: 1fr 1fr; } .sets .field { grid-column: 1 / -1; } .sets #set-save { grid-column: 1 / -1; } .sets .btn { min-height: 44px; } }

@@ -734,7 +734,10 @@
         <div data-pick="lamps" hidden><input type="search" id="bulk-q" placeholder="${t('bulkSearch')}" aria-label="${t('bulkSearch')}"><label class="check all"><input type="checkbox" data-all="lamps"> ${t('bulkAllShown')}</label>
           <div class="pick">${lamps.map(d => `<label class="check" data-find="${esc((d.name + ' ' + d.zone).toLowerCase())}"><input type="checkbox" data-lamp="${d.id}"> <span>${esc(d.name)}</span>${d.state === 'on' ? '' : `<small>${t(STATES[d.state][0])}</small>`}</label>`).join('')}</div></div>
         <p id="bulk-count" role="status"></p></section>
-      <section><h3>${t('bulkStep2')}</h3><p class="muted">${t('bulkEmpty')}</p>
+      <section><h3>${t('bulkStep2')}</h3>
+        <div class="sets"><label class="field"><span>${t('setsH')}</span><select id="sets"></select></label><button type="button" class="btn" id="set-load">${t('setsLoad')}</button><button type="button" class="btn" id="set-del">${t('setsDel')}</button>
+          <label class="field"><span>${t('setsName')}</span><input id="set-name" maxlength="60" autocomplete="off"></label><button type="button" class="btn" id="set-save">${t('setsSave')}</button><p id="set-msg" role="status"></p></div>
+        <p class="muted">${t('bulkEmpty')}</p>
         <table class="set"><tr><th>${label('output_mode')}</th><td>${input(fields.output_mode)}</td></tr><tr><th>${label('motion_hold_s')}</th><td>${input(fields.motion_hold_s)}</td></tr><tr><th>${label('morning')}</th><td>${input(fields.morning)}</td></tr></table>
         <div class="table-scroll"><table class="set periods"><thead><tr><th></th><th>${t('setHours')}</th><th>${t('setMotion')}</th><th>${t('setNobody')}</th></tr></thead><tbody>${[1, 2, 3, 4, 5].map(n => row3(t('periodN', { n }), `p${n}_`)).join('')}${row3(t('periodN', { n: 6 }), 'morning_')}</tbody></table></div></section></div>
       <div id="bulk-check" hidden></div><p class="error" id="form-err" role="alert"></p></form>`,
@@ -755,6 +758,49 @@
     $$('.pick input', f).forEach(x => (x.onchange = sync));
     $('#bulk-q').oninput = e => { const q = e.target.value.trim().toLowerCase(); $$('[data-find]', f).forEach(l => (l.hidden = !l.dataset.find.includes(q))); sync(); };
     sync();
+    const entered = () => Object.fromEntries(all.fields.filter(x => f.elements[x.key].value !== '').map(x => [x.key, +f.elements[x.key].value]));
+    // Saved parameters: replacing and deleting ask for a second press.
+    const pickSet = $('#sets'), setName = $('#set-name'), say = (m, look = '') => { $('#set-msg').textContent = m; $('#set-msg').className = look; };
+    let sets = [], sure = '';
+    const buttons = () => { $('#set-load').disabled = $('#set-del').disabled = !pickSet.value; $('#set-save').textContent = t(sure === 'save' ? 'setsReplace' : 'setsSave'); $('#set-del').textContent = t(sure === 'del' ? 'setsDelSure' : 'setsDel'); };
+    const calm = () => { sure = ''; say(''); buttons(); };
+    const loadSets = async id => {
+      try { sets = await getJson('/api/settings/sets'); } catch { if (f.isConnected) say(t('liveNoServer'), 'error'); }
+      if (!f.isConnected) return;
+      pickSet.innerHTML = `<option value="">${t(sets.length ? 'setsPick' : 'setsNone')}</option>` + sets.map(s => `<option value="${s.id}" ${s.id === id ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+      buttons();
+    };
+    pickSet.onchange = setName.oninput = calm;
+    setName.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#set-save').click(); } };
+    $('#set-load').onclick = () => {
+      const s = sets.find(x => x.id === +pickSet.value);
+      for (const x of all.fields) f.elements[x.key].value = s.values[x.key] ?? '';
+      calm(); setName.value = s.name; err(''); say(t('setsLoaded', { d: s.name }), 'good');
+    };
+    $('#set-save').onclick = async () => {
+      const name = setName.value.trim(), values = entered(), replace = sure === 'save';
+      calm();
+      if (!f.reportValidity()) return;
+      if (!Object.keys(values).length) return say(t('bulkNoValue'), 'error');
+      if (!name) { say(t('setsNoName'), 'error'); return setName.focus(); }
+      $('#set-save').disabled = true;
+      const r = await sendJson('POST', '/api/settings/sets', { name, values, replace }).catch(() => ({ ok: false }));
+      if (!f.isConnected) return;
+      $('#set-save').disabled = false;
+      if (r.message === 'setUsed') { sure = 'save'; buttons(); return say(t('setUsed'), 'error'); }
+      if (!r.ok) return say(errorText(r), 'error');
+      await loadSets(r.id); if (f.isConnected) say(t('setsSaved', { d: name }), 'good');
+    };
+    $('#set-del').onclick = async () => {
+      const s = sets.find(x => x.id === +pickSet.value);
+      if (sure !== 'del') { calm(); sure = 'del'; buttons(); return say(t('setsDelAsk', { d: s.name }), 'error'); }
+      calm();
+      const r = await sendJson('DELETE', '/api/settings/sets?id=' + s.id).catch(() => ({ ok: false }));
+      if (!f.isConnected) return;
+      if (!r.ok && r.status !== 404) return say(errorText(r), 'error');
+      await loadSets(); if (f.isConnected) say(t('setsDeleted', { d: s.name }), 'good');
+    };
+    buttons(); loadSets();
     let ready = null;                                               // what the second page shows and sends
     const turn = r => { ready = r; $('#bulk-edit').hidden = !!r; $('#bulk-check').hidden = $('#bulk-back').hidden = !r; ok.textContent = r ? t('bulkSend', { n: r.devices.length }) : t('bulkReview'); };
     $('#bulk-back').onclick = () => { err(''); turn(null); ok.focus(); };
@@ -762,10 +808,9 @@
     ok.onclick = async () => {
       err('');
       if (!ready) {
-        const p = picked(), values = {};
+        const p = picked(), values = entered();
         if (!p.length) return err(t('bulkNoLamp'));
         if (!f.reportValidity()) return;
-        for (const x of all.fields) if (f.elements[x.key].value !== '') values[x.key] = +f.elements[x.key].value;
         if (!Object.keys(values).length) return err(t('bulkNoValue'));
         $('#bulk-check').innerHTML = `<div class="set-grid"><section><h3>${t('bulkValues')}</h3>${changes(values)}</section><section><h3>${t('bulkCount', { n: p.length })}</h3><p class="names">${p.map(d => esc(d.name)).join(', ')}</p></section></div><p class="notice">${t('bulkSafe')}</p>`;
         turn({ devices: p.map(d => d.id), values });

@@ -210,6 +210,16 @@ CREATE TABLE repair_rules (
 );
 INSERT INTO repair_rules DEFAULT VALUES;
 
+-- Lighting parameters saved by name on the Settings page, to load and send again.
+CREATE TABLE parameter_sets (
+    id         int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name       text NOT NULL CONSTRAINT parameter_sets_name_check CHECK (name = btrim(name) AND length(name) BETWEEN 1 AND 60),
+    settings   jsonb NOT NULL CONSTRAINT parameter_sets_settings_check CHECK (jsonb_typeof(settings) = 'object'),   -- only the values that were filled in
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    updated_by int REFERENCES users
+);
+CREATE UNIQUE INDEX parameter_sets_name ON parameter_sets (lower(name));
+
 -- ─── Repair order rules ──────────────────────────────────────────────────────
 CREATE FUNCTION repair_order_rules() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
