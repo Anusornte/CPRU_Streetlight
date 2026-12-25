@@ -41,7 +41,8 @@ nav { display: grid; gap: 4px; }
 nav a { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; font-weight: 500; }
 nav a:hover { background: var(--hover); color: var(--ink); }
 nav a[aria-current] { background: var(--accent); color: var(--accent-ink); }
-.draft { padding: 6px 32px; background: var(--warn-soft); color: var(--warn-ink); font-size: 13px; }
+.server-down { padding: 6px 32px; background: var(--bad-soft); color: var(--bad-ink); font-size: 13px; }
+.server-down:empty { display: none; }
 main#main { padding: 28px 32px 48px; max-width: 1440px; display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
 .page-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; }
 
@@ -245,7 +246,7 @@ svg[role=img] .direct { fill: var(--ink); font-weight: 600; font-size: 13px; }
   aside { padding: 16px 8px; }
   aside .brand { gap: 10px; padding: 0 4px 18px; }
   aside .brand b { font-size: 15px; }
-  .draft { padding: 6px 16px; }
+  .server-down { padding: 6px 16px; }
   main#main { padding: 20px 16px 40px; gap: 16px; }
   .kpis { grid-template-columns: 1fr 1fr; gap: 12px; }
   .kpis.three { grid-template-columns: minmax(0, 1fr); }
@@ -298,7 +299,6 @@ svg[role=img] .direct { fill: var(--ink); font-weight: 600; font-size: 13px; }
 @media (max-width: 900px) { .kpis.five { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .badge.wait { background: var(--line); color: var(--muted); padding-left: 9px; }
 .dot-wait { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--muted); flex: none; }
-.draft.bad { background: var(--bad-soft); color: var(--bad-ink); }
 
 /* CPRU additions: alerts and the lamp form */
 ul.alarms { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 220px; overflow: auto; }

@@ -709,14 +709,10 @@
     history.replaceState(null, '', location.pathname); signedOut();
   }
 
+  // Bar at the top, only while the server or database does not answer (empty: not shown).
   function banner() {
-    const el = $('#live');
-    if (!el) return;
-    const last = Math.max(0, ...devices.map(d => d.updated || 0));
-    const bad = !serverOk ? 'liveNoServer' : '';
-    el.className = 'draft' + (bad ? ' bad' : '');
-    const text = bad ? t(bad) : last ? t('liveOk', { a: ago(last) }) : t('liveNone');
-    if (el.textContent !== text) el.textContent = text;
+    const el = $('#live'), text = serverOk ? '' : t('liveNoServer');
+    if (el && el.textContent !== text) el.textContent = text;
   }
 
   function render() {
@@ -738,7 +734,7 @@
     app.innerHTML = `<div class="shell"><aside><div class="brand">${icon('sun')}<div><b>SolarStreetLink</b><small>${t('tagline')}</small></div></div>
       <nav>${allowed.map(r => `<a href="#/${r}" ${r === route ? 'aria-current="page"' : ''}>${icon(r)}<span>${t(r)}</span></a>`).join('')}</nav>
       <div class="account"><button class="me" id="account" title="${t('myAccount')}" aria-haspopup="dialog">${icon('account')}<span><b>${esc(user.name)}</b><small>${t(user.role)}</small></span></button><button class="icon-btn" id="signout" title="${t('signout')}" aria-label="${t('signout')}">${icon('signout')}</button></div></aside>
-      <div class="content"><div class="draft" id="live" role="status"></div><main id="main"></main></div></div>`;
+      <div class="content"><div class="server-down" id="live" role="status"></div><main id="main"></main></div></div>`;
     banner();
     $('#account').onclick = accountDialog;
     $('#signout').onclick = signOut;

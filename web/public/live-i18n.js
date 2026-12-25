@@ -1,7 +1,5 @@
 // Wording that only the live version needs. The rest is in i18n.js, from the draft.
 Object.assign(window.STRINGS, {
-  liveOk: ['Live data saved by Node-RED. Last report: {a}.', 'ข้อมูลจริงที่ Node-RED บันทึก รายงานล่าสุด: {a}'],
-  liveNone: ['No lamp has reported yet.', 'ยังไม่มีโคมส่งข้อมูล'],
   liveNoMqtt: ['Not connected to MQTT. New reports are not arriving.', 'ไม่ได้เชื่อมต่อ MQTT ข้อมูลใหม่จะไม่เข้ามา'],
   liveNoServer: ['The server or database does not answer. Values shown may be old.', 'เซิร์ฟเวอร์หรือฐานข้อมูลไม่ตอบสนอง ค่าที่แสดงอาจเก่า'],
   loading: ['Loading…', 'กำลังโหลด…'],
