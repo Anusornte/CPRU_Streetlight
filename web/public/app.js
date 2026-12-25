@@ -217,17 +217,22 @@
   }
 
   function graphs(d) {
-    let span = 'hour', src = 'battery';
-    openDialog(`${t('history')}: ${d.name}`, `<div class="toolbar"><div class="segment" role="group" aria-label="${t('period')}"><button data-unit="hour">${t('last24')}</button><button data-unit="day">${t('last14')}</button></div>
-      <div class="segment" role="group" aria-label="${t('readings')}"><button data-src="battery">${t('battery')}</button><button data-src="led">${t('light')}</button><button data-src="solar">${t('solar')}</button></div></div><div class="chart-grid" id="gg"></div>`);
+    const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' });
+    let span = 'hour', src = 'battery', from = new Date(Date.parse(today) - 2 * 864e5).toISOString().slice(0, 10), to = today, latest;
+    openDialog(`${t('history')}: ${d.name}`, `<div class="toolbar"><div class="segment" role="group" aria-label="${t('period')}">${[['hour', 'last24'], ['week', 'last7'], ['day', 'last14'], ['month', 'last30'], ['dates', 'pickDates']].map(([u, k]) => `<button data-unit="${u}">${t(k)}</button>`).join('')}</div>
+      <div class="segment" role="group" aria-label="${t('readings')}"><button data-src="battery">${t('battery')}</button><button data-src="led">${t('light')}</button><button data-src="solar">${t('solar')}</button></div>
+      <div class="dates" id="dates" hidden><label>${t('dateFrom')} <input type="date" id="from" value="${from}" max="${today}"></label><label>${t('dateTo')} <input type="date" id="to" value="${to}" max="${today}"></label></div></div><div class="chart-grid" id="gg"></div>`);
     const box = $('#gg'), data = {};
     const paint = async () => {
-      const want = span;
+      const picked = span === 'dates', want = picked ? `dates&from=${from}&to=${to}` : span;
+      latest = want;
+      $('#dates').hidden = !picked;
       $$('[data-unit]', dlg).forEach(b => b.setAttribute('aria-pressed', b.dataset.unit === span));
       $$('[data-src]', dlg).forEach(b => b.setAttribute('aria-pressed', b.dataset.src === src));
-      try { data[want] ??= await getJson(`/api/history?id=${d.id}&unit=${want}`); } catch { box.innerHTML = `<p class="notice">${t('liveNoServer')}</p>`; return; }
-      if (!box.isConnected || want !== span) return;               // closed or changed while loading
-      const h = data[want], hour = want === 'hour';
+      if (picked && !(from && to && from <= to && to <= today && Date.parse(to) - Date.parse(from) < 366 * 864e5)) { box.innerHTML = `<p class="notice">${t('dateBad')}</p>`; clearCharts(); return; }
+      try { data[want] ??= await getJson(`/api/history?id=${d.id}&unit=${want}`); } catch { if (want === latest) box.innerHTML = `<p class="notice">${t('liveNoServer')}</p>`; return; }
+      if (!box.isConnected || want !== latest) return;               // closed or changed while loading
+      const h = data[want], hour = h.length < 2 || h[1].t - h[0].t < 864e5, long = hour && h.length > 25;
       const defs = [[src + 'V', t('voltage'), 'V', 2], [src + 'Ma', t('current'), 'mA', 0], [src + 'W', t('power'), 'W', 1]];
       if (src === 'battery') defs.push(['charge', t('chargeToday'), 'Wh', 0], ['discharge', t('dischargeToday'), 'Wh', 0]);
       box.innerHTML = defs.map(x => `<section class="mini"><h3>${x[1]} (${x[2]})</h3><div class="plot"></div></section>`).join('');
@@ -235,12 +240,14 @@
       $$('.plot', dlg).forEach((el, i) => {
         const [key, name, u, dec] = defs[i];
         chart(el, { type: 'line', title: name, unit: u, height: 150, tableLabel: t('table'), empty: t('noReadings'), zero: !/V$/.test(key), format: v => num(v, dec),
-          labels: h.map(r => date(r.t, hour ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short' })),
+          labels: h.map(r => date(r.t, long ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : hour ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short' })),
           longLabels: h.map(r => date(r.t, hour ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { weekday: 'short', day: 'numeric', month: 'short' })),
           series: [{ name, color: css('--series-1'), values: h.map(r => r[key]) }] });
       });
     };
     $$('[data-unit]', dlg).forEach(b => (b.onclick = () => { span = b.dataset.unit; paint(); }));
+    $('#from').onchange = e => { from = e.target.value; paint(); };
+    $('#to').onchange = e => { to = e.target.value; paint(); };
     $$('[data-src]', dlg).forEach(b => (b.onclick = () => { src = b.dataset.src; paint(); }));
     paint();
   }

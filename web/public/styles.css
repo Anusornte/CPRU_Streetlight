@@ -176,6 +176,9 @@ dialog h2 { overflow-wrap: anywhere; }
 .dialog-body > * + * { margin-top: 18px; }
 dialog footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; padding: 14px 22px; border-top: 1px solid var(--line); }
 .toolbar { display: flex; flex-wrap: wrap; gap: 12px; }
+.dates { display: flex; flex-wrap: wrap; gap: 8px 16px; flex-basis: 100%; }
+.dates[hidden] { display: none; }
+.dates label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-weight: 600; }
 .mini-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 14px; }
 .chart-grid { grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); }
 .mini { border: 1px solid var(--line); border-radius: 9px; padding: 14px 16px; min-width: 0; }

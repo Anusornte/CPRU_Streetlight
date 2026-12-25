@@ -29,14 +29,32 @@ const VALUES = ['battery', 'led', 'solar'].flatMap(p => [`avg(${p}_voltage) AS "
 const TODAY = `(now() AT TIME ZONE 'Asia/Bangkok')::date`;
 
 // Every hour or day is returned, also the ones without readings, so gaps stay visible.
+const historyDays = days => `SELECT extract(epoch FROM s)::float8 * 1000 AS t, ${VALUES}
+        FROM generate_series(0, ${days - 1}) n, LATERAL (SELECT (${TODAY} - ${days - 1} + n)::timestamp AT TIME ZONE 'Asia/Bangkok' AS s) x
+        LEFT JOIN readings r ON r.device_id = $1 AND r.reported_at >= s AND r.reported_at < s + interval '1 day' GROUP BY s ORDER BY s`;
 const HISTORY = {
   hour: `SELECT extract(epoch FROM h)::float8 * 1000 AS t, ${VALUES}
          FROM generate_series(date_trunc('hour', now()) - interval '24 hours', date_trunc('hour', now()), '1 hour') h
          LEFT JOIN readings r ON r.device_id = $1 AND r.reported_at >= h AND r.reported_at < h + interval '1 hour' GROUP BY h ORDER BY h`,
-  day: `SELECT extract(epoch FROM s)::float8 * 1000 AS t, ${VALUES}
-        FROM generate_series(0, 13) n, LATERAL (SELECT (${TODAY} - 13 + n)::timestamp AT TIME ZONE 'Asia/Bangkok' AS s) x
+  week: historyDays(7), day: historyDays(14), month: historyDays(30),
+  // Chosen dates, both included: per day, or per hour when it is a short period.
+  dates: `SELECT extract(epoch FROM s)::float8 * 1000 AS t, ${VALUES}
+        FROM generate_series(0, $3::date - $2::date) n, LATERAL (SELECT ($2::date + n)::timestamp AT TIME ZONE 'Asia/Bangkok' AS s) x
         LEFT JOIN readings r ON r.device_id = $1 AND r.reported_at >= s AND r.reported_at < s + interval '1 day' GROUP BY s ORDER BY s`,
+  dateHours: `SELECT extract(epoch FROM h)::float8 * 1000 AS t, ${VALUES}
+        FROM generate_series($2::date::timestamp AT TIME ZONE 'Asia/Bangkok', least(now(), ($3::date + 1)::timestamp AT TIME ZONE 'Asia/Bangkok' - interval '1 hour'), '1 hour') h
+        LEFT JOIN readings r ON r.device_id = $1 AND r.reported_at >= h AND r.reported_at < h + interval '1 hour' GROUP BY h ORDER BY h`,
 };
+const isDate = v => /^\d{4}-\d\d-\d\d$/.test(v || '') && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().startsWith(v);
+// The query and its values for /api/history, or null when the request is wrong. At most 366 days.
+function historyQuery(q) {
+  const id = q.get('id'), unit = q.get('unit'), from = q.get('from'), to = q.get('to');
+  if (!isId(id)) return null;
+  if (unit !== 'dates') return ['hour', 'week', 'day', 'month'].includes(unit) ? [HISTORY[unit], [id]] : null;
+  if (!isDate(from) || !isDate(to)) return null;
+  const days = (Date.parse(to) - Date.parse(from)) / 864e5 + 1;
+  return days >= 1 && days <= 366 ? [HISTORY[days <= 3 ? 'dateHours' : 'dates'], [id, from, to]] : null;
+}
 const energyDays = n => `SELECT extract(epoch FROM (${TODAY} - ${n - 1} + i)::timestamp AT TIME ZONE 'Asia/Bangkok')::float8 * 1000 AS t,
     sum(solar_wh) / 1000 AS made, sum(led_wh) / 1000 AS used
   FROM generate_series(0, ${n - 1}) i LEFT JOIN energy_daily ON day = ${TODAY} - ${n - 1} + i GROUP BY i ORDER BY i`;
@@ -448,8 +466,8 @@ const api = {
   'GET /api/devices': async () => ({ devices: (await db.query('SELECT * FROM device_status ORDER BY name')).rows }),
   'GET /api/areas': async () => (await db.query('SELECT name FROM areas ORDER BY name')).rows.map(r => r.name),
   'GET /api/history': async q => {
-    const sql = pick(HISTORY, q.get('unit')), id = q.get('id');
-    return sql && isId(id) ? (await db.query(sql, [id])).rows : null;
+    const h = historyQuery(q);
+    return h && (await db.query(...h)).rows;
   },
   'GET /api/energy': async q => { const sql = pick(ENERGY, q.get('period')); return sql ? (await db.query(sql)).rows : null; },
   'GET /api/alarms': async q => {
