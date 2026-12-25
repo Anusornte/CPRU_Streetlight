@@ -62,6 +62,15 @@ BEGIN
     ASSERT e.source = 'mqtt' AND e.is_online AND e.signal_strength = 29, 'the lamp is online, got ' || row_to_json(e);
     ASSERT e.battery_current_ma = -4750 AND e.warning_flags = 8 AND e.battery_percent IS NULL, 'its latest reading';
     SELECT count(*) INTO n FROM readings WHERE device_id = e.id; ASSERT n = 2, 'both reports are readings';
+    RESET ROLE;
+    INSERT INTO ignored_imeis VALUES ('999999999999998'), ('999999999999999');
+    SET LOCAL ROLE solar_app;
+    ASSERT NOT save_mqtt_reading('999999999999998', now(), '{"signal_strength":1}')
+       AND NOT EXISTS (SELECT FROM unknown_reports WHERE imei = '999999999999998'), 'an ignored IMEI is not kept';
+    ASSERT save_mqtt_reading('999999999999999', now() - interval '4 days', '{"signal_strength":2}'), 'a lamp in the list is saved even if ignored';
+    RESET ROLE;
+    DELETE FROM readings WHERE device_id = e.id AND reported_at < now() - interval '3 days 12 hours';
+    SET LOCAL ROLE solar_app;
     ASSERT NOT save_mqtt_reading('999999999999999', now() - interval '1 hour', '{"signal_strength":1}'), 'a repeat is ignored';
     ASSERT save_mqtt_reading('999999999999999', now() - interval '2 days', '{"signal_strength":2}'), 'an older report is kept';
     SELECT * INTO e FROM device_status WHERE imei = '999999999999999';

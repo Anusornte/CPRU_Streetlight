@@ -100,6 +100,12 @@ CREATE TABLE unknown_reports (
     PRIMARY KEY (imei, reported_at)
 );
 
+-- IMEIs whose reports are not kept while no lamp has them. A lamp in the list is always saved.
+CREATE TABLE ignored_imeis (
+    imei     text PRIMARY KEY CHECK (imei ~ '^[0-9]{15}$'),
+    added_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- Every action sent to a light. Also the audit log, so the app cannot delete rows.
 CREATE TABLE commands (
     id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -304,7 +310,8 @@ DECLARE dev int;
 BEGIN
     SELECT id INTO dev FROM devices WHERE imei = p_imei;
     IF dev IS NULL THEN
-        INSERT INTO unknown_reports (imei, reported_at, data) VALUES (p_imei, p_at, d) ON CONFLICT DO NOTHING;
+        INSERT INTO unknown_reports (imei, reported_at, data) SELECT p_imei, p_at, d
+         WHERE NOT EXISTS (SELECT FROM ignored_imeis WHERE imei = p_imei) ON CONFLICT DO NOTHING;
         RETURN false;
     END IF;
     UPDATE devices SET
