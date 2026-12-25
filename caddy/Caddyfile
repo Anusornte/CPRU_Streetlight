@@ -1,0 +1,11 @@
+# HTTPS for the website. Caddy gets the certificate from Let's Encrypt and renews it by itself.
+# It needs ports 80 and 443, and the domain must point to this server (A record).
+smartlight-cpru.com {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=2592000"
+	reverse_proxy web:5180
+}
+
+www.smartlight-cpru.com {
+	redir https://smartlight-cpru.com{uri} permanent
+}

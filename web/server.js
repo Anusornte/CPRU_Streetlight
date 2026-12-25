@@ -13,7 +13,10 @@ const {
   PORT = 5180, LISTEN = '127.0.0.1',
 } = process.env;
 if (!PGPASSWORD) throw new Error('no database password: set PGPASSWORD (APP_DB_PASSWORD in ../.env)');
-const SECURE_COOKIE = process.env.SECURE_COOKIE === '1';   // set 1 behind HTTPS
+// Set 1 when the port is reachable only through the proxy (Caddy) and from this machine. Caddy writes these headers itself, so a visitor cannot fake them.
+const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+const isHttps = req => TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https';
+const clientIp = req => (TRUST_PROXY && req.headers['x-forwarded-for']?.split(',').pop().trim()) || req.socket.remoteAddress;
 const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS || `localhost:${PORT},127.0.0.1:${PORT}`).split(',').map(s => s.trim());
 
 const db = new Pool({ host: PGHOST, port: +PGPORT, database: PGDATABASE, user: PGUSER, password: PGPASSWORD, connectionTimeoutMillis: 5000 });
@@ -236,7 +239,7 @@ const sha256 = v => crypto.createHash('sha256').update(v).digest('hex');
 const SESSION_DAYS = 7, COOKIE = 'cpru_session';
 
 // Five wrong passwords in 15 minutes for one email, or 30 from one address, wait until the 15 minutes are over.
-// (Behind Docker or a proxy every browser can share one address, so that limit is higher.)
+// (Visitors in one office, or through the SSH tunnel, share one address, so that limit is higher.)
 const failures = new Map();
 const tooMany = key => { const f = failures.get(key); return f && f.until > Date.now() && f.n >= (key[0] === 'i' ? 30 : 5); };
 const failed = key => { const f = failures.get(key); failures.set(key, f && f.until > Date.now() ? { n: f.n + 1, until: f.until } : { n: 1, until: Date.now() + 15 * 60e3 }); };
@@ -248,7 +251,7 @@ async function startSession(ctx, user) {
   await db.query(`INSERT INTO sessions (token_hash, user_id, expires_at, user_agent) VALUES ($1, $2, now() + interval '${SESSION_DAYS} days', left($3, 300))`,
     [sha256(token), user.id, ctx.req.headers['user-agent'] || null]);
   await db.query('UPDATE users SET last_login_at = now() WHERE id = $1', [user.id]);
-  ctx.cookie = `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}${SECURE_COOKIE ? '; Secure' : ''}`;
+  ctx.cookie = `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}${isHttps(ctx.req) ? '; Secure' : ''}`;
 }
 // The signed-in user of a request, or null. Also keeps the session alive for another SESSION_DAYS.
 async function sessionUser(req) {
@@ -304,7 +307,7 @@ const api = {
   },
   'POST /api/login': async (q, b, ctx) => {
     const email = typeof b.email === 'string' ? b.email.trim().toLowerCase() : '', pw = typeof b.password === 'string' ? b.password : '';
-    const ip = ctx.req.socket.remoteAddress;
+    const ip = clientIp(ctx.req);
     if (tooMany('e:' + email) || tooMany('i:' + ip)) return { status: 429, error: 'tooMany' };
     const u = (await db.query(`SELECT ${USER_COLS}, password_hash FROM users WHERE email = $1`, [email])).rows[0];
     const ok = await checkPassword(pw, u?.password_hash);

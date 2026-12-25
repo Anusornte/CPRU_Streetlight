@@ -74,7 +74,7 @@ services:
       - solar_net
 
   # ─── Website (lamp list, map, graphs; add, edit and remove lamps) ───────────
-  # Draft without sign-in: reachable only from this machine. On the VPS use an SSH tunnel.
+  # The port is open only on this machine. Visitors come through caddy (https://smartlight-cpru.com).
   web:
     build: ./web
     image: cpru_streetlight_web
@@ -85,7 +85,8 @@ services:
       - TZ=Asia/Bangkok
       - LISTEN=0.0.0.0
       - PORT=5180
-      - ALLOWED_HOSTS=localhost:5180,127.0.0.1:5180
+      - ALLOWED_HOSTS=localhost:5180,127.0.0.1:5180,smartlight-cpru.com
+      - TRUST_PROXY=1
       - PGHOST=postgres
       - PGDATABASE=solar
       - PGUSER=solar_app
@@ -102,8 +103,26 @@ services:
     networks:
       - solar_net
 
+  # ─── HTTPS for the website (only on the VPS: COMPOSE_PROFILES=domain in .env) ─
+  caddy:
+    image: caddy:2-alpine
+    container_name: caddy
+    profiles: ["domain"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      - caddy_data:/data           # the certificates, keep this volume
+    depends_on:
+      - web
+    restart: unless-stopped
+    networks:
+      - solar_net
+
 volumes:
   postgres_data:
+  caddy_data:
 
 # ─── Networks ────────────────────────────────────────────────────────────────
 networks:
