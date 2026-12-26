@@ -329,7 +329,8 @@ table.users th, table.users td { text-align: left; padding: 10px 8px; border-bot
 table.users th { font-size: 13px; color: var(--muted); font-weight: 600; }
 table.users td small { display: block; color: var(--muted); }
 table.users tr.off td { color: var(--muted); }
-table.users .act { text-align: right; white-space: nowrap; }
+table.users .act { text-align: left; white-space: nowrap; }
+table.users .del { color: var(--bad-ink); }
 .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .form-grid.one { grid-template-columns: minmax(0, 1fr); }
 /* Account form: every field keeps its place at any width, also when an error text appears */

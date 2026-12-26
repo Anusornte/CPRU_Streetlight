@@ -595,7 +595,7 @@
       if (canControl()) { $('#bulk').onclick = () => bulkDialog(); $('#bulk-show').onclick = () => bulkDialog(true); bulkCard(); }
     },
 
-    // Admins only (the server checks too). Accounts are switched off, never deleted, so history keeps its names.
+    // Admins only (the server checks too). Operators and viewers can be deleted; the history keeps their names.
     async users(main) {
       main.innerHTML = `${head('users', t('usersSub'), `<button class="btn primary" id="add-user">${t('addUser')}</button>`)}<section class="card"><div id="ulist"><p class="empty">${t('loading')}</p></div></section>`;
       $('#add-user').onclick = () => userDialog(null);
@@ -605,9 +605,10 @@
       $('#ulist').innerHTML = `<div class="table-scroll"><table class="users"><thead><tr><th>${t('uName')}</th><th>${t('uRole')}</th><th>${t('status')}</th><th>${t('lastLogin')}</th><th class="act">${t('actions')}</th></tr></thead><tbody>
         ${list.map(u => `<tr${u.active ? '' : ' class="off"'}><td><b>${esc(u.name)}</b>${u.id === user.id ? ` <span class="badge wait">${t('you')}</span>` : ''}<small>${esc(u.email)}</small></td><td>${t(u.role)}</td>
           <td><span class="badge ${u.active ? 'on' : 'off'}">${t(u.active ? 'uActive' : 'uInactive')}</span></td><td>${u.last_login_at ? ago(+new Date(u.last_login_at)) : t('never')}</td>
-          <td class="act"><button class="btn" data-edit="${u.id}">${t('uEdit')}</button> <button class="btn" data-pw="${u.id}">${t('setPw')}</button></td></tr>`).join('')}</tbody></table></div>`;
+          <td class="act"><button class="btn" data-edit="${u.id}">${t('uEdit')}</button> <button class="btn" data-pw="${u.id}">${t('setPw')}</button>${u.role === 'admin' ? '' : ` <button class="btn del" data-del="${u.id}">${t('uDel')}</button>`}</td></tr>`).join('')}</tbody></table></div>`;
       $$('[data-edit]', main).forEach(b => (b.onclick = () => userDialog(list.find(u => u.id === +b.dataset.edit))));
       $$('[data-pw]', main).forEach(b => (b.onclick = () => passwordDialog(list.find(u => u.id === +b.dataset.pw))));
+      $$('[data-del]', main).forEach(b => (b.onclick = () => deleteUserDialog(list.find(u => u.id === +b.dataset.del))));
     },
   };
 
@@ -875,6 +876,16 @@
       if (self) user = { ...user, name: val.name.trim(), email: val.email.trim().toLowerCase() };
       render(); toast(t(u ? 'lampSaved' : 'added', { d: val.name.trim() }));
     });
+  }
+
+  function deleteUserDialog(u) {
+    openDialog(t('delUser'), `<p>${t('delUserAsk', { d: `<b>${esc(u.name || u.email)}</b>`, e: esc(u.email) })}</p><p class="error" id="form-err" role="alert"></p>`, `<button class="btn danger" id="ok">${t('delUser')}</button>`);
+    $('#ok').onclick = async () => {
+      $('#ok').disabled = true;
+      const r = await sendJson('DELETE', '/api/users?id=' + u.id).catch(() => ({ ok: false }));
+      if (!r.ok && r.status !== 404) { if ($('#ok')) { $('#ok').disabled = false; $('#form-err').textContent = errorText(r); } return; }   // 404: already deleted
+      dlg.close(); render(); toast(t('deleted', { d: u.name || u.email }));
+    };
   }
 
   // Own password (needs the current one) or, for an admin, a new password for someone else.

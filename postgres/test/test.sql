@@ -132,6 +132,12 @@ BEGIN
     PERFORM pg_temp.fails('INSERT INTO users (email, password_hash) VALUES (''a@b.co'', ''plain'')', 'users_password_hash_check');
     PERFORM pg_temp.fails('INSERT INTO users (email, password_hash) VALUES (''A@b.co'', ''$x'')', 'users_email_check');
     INSERT INTO users (email, password_hash) VALUES ('a@b.co', '$argon2id$x');
+    PERFORM pg_temp.fails('INSERT INTO users (email, password_hash) VALUES (''a@b.co'', ''$x'')', 'users_email_key');
+    PERFORM pg_temp.fails('UPDATE users SET deleted_at = now() WHERE email = ''a@b.co''', 'users_deleted_check');
+    PERFORM pg_temp.fails('UPDATE users SET deleted_at = now(), active = false, role = ''admin'' WHERE email = ''a@b.co''', 'users_deleted_check');
+    PERFORM pg_temp.fails('DELETE FROM users WHERE email = ''a@b.co''', 'permission denied');
+    UPDATE users SET deleted_at = now(), active = false WHERE email = 'a@b.co';
+    INSERT INTO users (email, password_hash) VALUES ('a@b.co', '$argon2id$x');   -- the email is free again
 
     -- removing a light keeps its history
     UPDATE devices SET removed_at = now() WHERE id = dev;

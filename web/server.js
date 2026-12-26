@@ -371,7 +371,7 @@ const activeAdmins = async (exceptId = 0) => +(await db.query("SELECT count(*) F
 // Who may use a route. Not listed: any signed-in user.
 const PUBLIC = new Set(['GET /api/session', 'POST /api/login', 'POST /api/logout', 'POST /api/setup']);
 const OPERATOR = new Set(['POST /api/commands', 'GET /api/settings/all', 'GET /api/settings/batch', 'POST /api/settings/batch', 'POST /api/settings/stop', 'GET /api/settings/sets', 'POST /api/settings/sets', 'DELETE /api/settings/sets', 'POST /api/repairs/next']);   // admin too
-const ADMIN = new Set(['POST /api/devices', 'PUT /api/devices', 'DELETE /api/devices', 'GET /api/users', 'POST /api/users', 'PUT /api/users', 'POST /api/users/password', 'PUT /api/repairs/rules']);
+const ADMIN = new Set(['POST /api/devices', 'PUT /api/devices', 'DELETE /api/devices', 'GET /api/users', 'POST /api/users', 'PUT /api/users', 'DELETE /api/users', 'POST /api/users/password', 'PUT /api/repairs/rules']);
 
 const api = {
   // ── sign-in ──
@@ -392,7 +392,7 @@ const api = {
     const email = typeof b.email === 'string' ? b.email.trim().toLowerCase() : '', pw = typeof b.password === 'string' ? b.password : '';
     const ip = clientIp(ctx.req);
     if (tooMany('e:' + email) || tooMany('i:' + ip)) return { status: 429, error: 'tooMany' };
-    const u = (await db.query(`SELECT ${USER_COLS}, password_hash FROM users WHERE email = $1`, [email])).rows[0];
+    const u = (await db.query(`SELECT ${USER_COLS}, password_hash FROM users WHERE email = $1 AND deleted_at IS NULL`, [email])).rows[0];
     const ok = await checkPassword(pw, u?.password_hash);
     if (!ok || !u.active) { failed('e:' + email); failed('i:' + ip); return { status: 401, error: ok ? 'inactive' : 'wrongLogin' }; }
     failures.delete('e:' + email);
@@ -428,7 +428,7 @@ const api = {
   },
 
   // ── user accounts (admin) ──
-  'GET /api/users': async () => (await db.query(`SELECT ${USER_COLS} FROM users ORDER BY active DESC, name, email`)).rows,
+  'GET /api/users': async () => (await db.query(`SELECT ${USER_COLS} FROM users WHERE deleted_at IS NULL ORDER BY active DESC, name, email`)).rows,
   'POST /api/users': async (q, b, ctx) => {
     const f = userFields(b, { password: b.password });
     const { rows } = await db.query(`INSERT INTO users (name, email, role, active, password_hash, password_changed_at) VALUES ($1, $2, $3, $4, $5, now()) RETURNING id`,
@@ -443,18 +443,29 @@ const api = {
     // There must always be one active admin, and admins cannot lock themselves out.
     if (+id === ctx.user.id && (f.role !== 'admin' || !f.active)) return { status: 409, error: 'used', message: 'selfLock' };
     if ((f.role !== 'admin' || !f.active) && !(await activeAdmins(+id))) return { status: 409, error: 'used', message: 'lastAdmin' };
-    const { rowCount } = await db.query(`UPDATE users SET name = $2, email = $3, role = $4, active = $5, updated_at = now() WHERE id = $1`, [id, f.name, f.email, f.role, f.active]);
+    const { rowCount } = await db.query(`UPDATE users SET name = $2, email = $3, role = $4, active = $5, updated_at = now() WHERE id = $1 AND deleted_at IS NULL`, [id, f.name, f.email, f.role, f.active]);
     if (!rowCount) return null;
     if (!f.active) await db.query('DELETE FROM sessions WHERE user_id = $1', [id]);
     log(`${ctx.user.email} edited user ${f.email} (${f.role}${f.active ? '' : ', switched off'})`);
     return { id: +id };
+  },
+  // Operators and viewers only. The row stays hidden, so the history keeps the name; the email can be used again.
+  'DELETE /api/users': async (q, b, ctx) => {
+    const id = q.get('id');
+    if (!isId(id)) return null;
+    const { rows } = await db.query(`UPDATE users SET deleted_at = now(), active = false, updated_at = now()
+      WHERE id = $1 AND role <> 'admin' AND deleted_at IS NULL RETURNING email`, [id]);
+    if (!rows.length) return (await db.query('SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL', [id])).rowCount ? { status: 409, error: 'used', message: 'adminDelete' } : null;
+    await db.query('DELETE FROM sessions WHERE user_id = $1', [id]);
+    log(`${ctx.user.email} deleted user ${rows[0].email}`);
+    return { ok: true };
   },
   // A new password from the admin. The user is signed out everywhere.
   'POST /api/users/password': async (q, b, ctx) => {
     const id = q.get('id');
     if (!isId(id)) return null;
     checkNewPassword(b.password);
-    const { rows } = await db.query('UPDATE users SET password_hash = $2, password_changed_at = now() WHERE id = $1 RETURNING email', [id, await hashPassword(b.password)]);
+    const { rows } = await db.query('UPDATE users SET password_hash = $2, password_changed_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING email', [id, await hashPassword(b.password)]);
     if (!rows.length) return null;
     await db.query('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [id, ctx.user.token_hash]);
     log(`${ctx.user.email} set a new password for ${rows[0].email}`);

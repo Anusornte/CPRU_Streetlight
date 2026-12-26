@@ -5,18 +5,21 @@ BEGIN;
 CREATE TABLE users (
     id            int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name          text NOT NULL DEFAULT '' CHECK (length(name) <= 60),  -- shown on the website
-    email         text NOT NULL UNIQUE CHECK (email = lower(email) AND email LIKE '%_@_%'),  -- signs in with this
+    email         text NOT NULL CHECK (email = lower(email) AND email LIKE '%_@_%'),  -- signs in with this
     password_hash text NOT NULL CHECK (password_hash LIKE '$%'),   -- scrypt from the website, never a plain password
     -- admin: everything; operator: control lights and change their settings; viewer: monitor only
     role          text NOT NULL DEFAULT 'viewer' CHECK (role IN ('admin', 'operator', 'viewer')),
     language      text NOT NULL DEFAULT 'th' CHECK (language IN ('th', 'en')),
     theme         text NOT NULL DEFAULT 'auto' CHECK (theme IN ('light', 'dark', 'auto')),
-    active        boolean NOT NULL DEFAULT true,                   -- switch off instead of deleting
+    active        boolean NOT NULL DEFAULT true,                   -- false: cannot sign in
     created_at    timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz,                                     -- last change to name, email, role or active
     password_changed_at timestamptz,
-    last_login_at timestamptz
+    last_login_at timestamptz,
+    deleted_at    timestamptz,                                     -- deleted on the website: hidden, so the history keeps the name
+    CONSTRAINT users_deleted_check CHECK (deleted_at IS NULL OR (NOT active AND role <> 'admin'))
 );
+CREATE UNIQUE INDEX users_email_key ON users (email) WHERE deleted_at IS NULL;   -- a deleted account's email can be used again
 
 -- Website sign-ins. The browser keeps the token in a cookie; only its SHA-256 is stored here.
 CREATE TABLE sessions (

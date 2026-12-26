@@ -61,6 +61,9 @@ Object.assign(window.STRINGS, {
   tooMany: ['Too many wrong tries. Wait 15 minutes.', 'ลองผิดหลายครั้งเกินไป รอ 15 นาที'],
   adminOnly: ['Only an admin can do this.', 'เฉพาะผู้ดูแลระบบเท่านั้น'],
   emailUsed: ['Another user already has this email.', 'มีผู้ใช้อื่นใช้อีเมลนี้แล้ว'],
+  uDel: ['Delete', 'ลบ'], delUser: ['Delete user', 'ลบผู้ใช้'],
+  delUserAsk: ['{d} ({e}) will be signed out everywhere and cannot sign in again. The name stays in the history. This cannot be undone here.', '{d} ({e}) จะถูกออกจากระบบทุกเครื่องและเข้าสู่ระบบไม่ได้อีก ชื่อยังคงอยู่ในประวัติ และยกเลิกการลบที่หน้านี้ไม่ได้'],
+  adminDelete: ['An admin cannot be deleted. Change the role first.', 'ลบผู้ดูแลระบบไม่ได้ กรุณาเปลี่ยนบทบาทก่อน'],
   selfLock: ['You cannot remove your own admin role or switch yourself off.', 'คุณลบสิทธิ์ผู้ดูแลหรือปิดบัญชีของตัวเองไม่ได้'],
   lastAdmin: ['There must be at least one active admin.', 'ต้องมีผู้ดูแลระบบที่ใช้งานได้อย่างน้อยหนึ่งคน'],
   // Roles and light control (CPRU)
