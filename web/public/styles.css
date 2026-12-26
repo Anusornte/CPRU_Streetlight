@@ -411,12 +411,12 @@ table.set select { max-width: 160px; }
   --a-sky1: #c3dcf4; --a-sky2: #d6e7f6; --a-sky3: #e9eff3; --a-sky4: #fbeed6; --a-sun: #ffd98a; --a-cloud: #f6fafd; --a-star: transparent;
   --a-hill1: #a9c8de; --a-hill2: #8fb7c9; --a-lawn1: #8dbb9c; --a-lawn2: #76a988; --a-tree: #4f8a6b; --a-tree-far: #6fa58c; --a-trunk: #6f665c;
   --a-wall: #e4e9ee; --a-wall-front: #f7f8f9; --a-roof: #b5654a; --a-window: #ffd98a; --a-path: #e9e2d3; --a-path-line: #f4efe4;
-  --a-pole: #3a4652; --a-pole-shade: #252f39; --a-body: #2b353f; --a-rim: #c3ced8; --a-edge: #f1f5f8; --a-cap: #1b232b; --a-box: #46525e; --a-box-line: #2b353f; --a-bulb: #fff4cf; --a-glow: #ffe39a; --a-panel: #1d3f6e; --a-panel-line: #4d78ae; }
+  --a-glow: #ffe39a; }
 :root[data-theme=dark] .art {
   --a-sky1: #0f1d30; --a-sky2: #13253c; --a-sky3: #182d48; --a-sky4: #1f3754; --a-sun: #e6ecf2; --a-cloud: #1d3350; --a-star: #b9cbe0;
   --a-hill1: #162b40; --a-hill2: #12273a; --a-lawn1: #14312d; --a-lawn2: #102825; --a-tree: #1b4136; --a-tree-far: #17362f; --a-trunk: #2a2f33;
   --a-wall: #2b3b4d; --a-wall-front: #35485c; --a-roof: #5b3a34; --a-window: #ffce6b; --a-path: #3a4450; --a-path-line: #434e5b;
-  --a-pole: #738393; --a-pole-shade: #505f6d; --a-body: #1c2834; --a-rim: #8d9dac; --a-edge: #c3cfda; --a-cap: #3a4754; --a-box: #4b5966; --a-box-line: #2c3843; --a-bulb: #fff0bd; --a-glow: #ffd36e; --a-panel: #1a3a66; --a-panel-line: #355f95; }
+  --a-glow: #ffd36e; }
 
 /* Sign-in page: the picture fills one side, the form stands on white */
 .login { max-width: none; margin: 0; padding: 0; gap: 0; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: stretch; background: var(--surface); }

@@ -627,7 +627,7 @@ const DB_MESSAGES = {
 };
 
 // ─── HTTP ────────────────────────────────────────────────────────────────────
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webp': 'image/webp' };
 const FILES = new Map();
 
 async function readBody(req) {

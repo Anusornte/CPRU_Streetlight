@@ -1,29 +1,14 @@
-// Pictures drawn as SVG: the campus path with solar street lights (sign-in page) and the strip on the dashboard.
+// Pictures made as SVG: the campus path with the real solar street lights (sign-in page) and the strip on the dashboard.
 // The colours come from styles.css (.art), so the light theme shows early evening and the dark theme shows night.
 const ART = (() => {
-  // The campus lamp (LCS-XY, 80 W form): foot at 0,0, about 650 high, seen from below. The panel lies tilted on a dark pole:
-  // LED blocks under the raised end (left), solar panel, controller and battery box at the pole, solar panel at the low end.
-  const xy = (u, v, dy = 0) => [Math.round(170 - 342 * u - v * (44 + 6 * u)), Math.round(-500 - 135 * u + v * (36 + 2 * u)) + dy];
-  const at = (u, v, dy) => xy(u, v, dy).join(' ');   // u from the low to the raised end, v from the back to the front edge
-  const part = (u1, u2, v1, v2) => `M${at(u1, v1)}L${at(u2, v1)}L${at(u2, v2)}L${at(u1, v2)}z`;
-  const line = (u1, v1, u2, v2) => `M${at(u1, v1)}L${at(u2, v2)}`;
-  const cells = (u1, u2) => `<path d="${part(u1, u2, .1, .9)}" fill="var(--a-panel)"/><path d="${line(u1, .5, u2, .5)}${[1, 2].map(n => line(u1 + (u2 - u1) * n / 3, .1, u1 + (u2 - u1) * n / 3, .9)).join('')}" stroke="var(--a-panel-line)" stroke-width="2"/>`;
-  const blocks = [0, 1, 2].map(n => .7 + n * .089);
+  // The campus lamp: a real picture of the LCS-XY 80 W, cut out of the maker's catalog (lamp-xy.webp). Foot at 0,0, 650 high.
+  // Its LED blocks get a warm tint and a beam, so the lamp looks switched on.
   const lampDefs = `<defs>
     <linearGradient id="art-beam" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--a-glow)" stop-opacity=".5"/><stop offset="1" stop-color="var(--a-glow)" stop-opacity=".04"/></linearGradient>
-    <g id="art-light"><path d="M${at(.97, 1)}L${at(.69, 1)}L50 0H-350z" fill="url(#art-beam)"/><ellipse cx="-150" cy="2" rx="202" ry="22" fill="var(--a-glow)" opacity=".4"/></g>
-    <g id="art-lamp">
-      <path d="M0 0V-500" stroke="var(--a-pole)" stroke-width="17"/><path d="M5 0V-500" stroke="var(--a-pole-shade)" stroke-width="7"/><path d="M-24 0h48l-7-16h-34z" fill="var(--a-pole-shade)"/>
-      <path d="${[.08, .24, .4, .56, .72, .88].map(v => { const [x, y] = xy(1.01, v); return `M${x} ${y}l-7-27`; }).join('')}" stroke="var(--a-rim)" stroke-width="2"/>
-      <path d="${part(0, 1, 0, 1)}" fill="var(--a-body)"/>${cells(.03, .16)}${cells(.51, .68)}
-      <path d="${part(.69, .97, .06, .94)}" fill="var(--a-rim)"/><path d="${blocks.map(u => part(u, u + .072, .12, .88)).join('')}" fill="var(--a-bulb)"/>
-      <path d="${blocks.map(u => line(u, .5, u + .072, .5) + line(u + .036, .12, u + .036, .88)).join('')}" stroke="var(--a-rim)" stroke-width="1.200"/>
-      <path d="${line(0, 1, 1, 1)}" stroke="var(--a-rim)" stroke-width="4"/>
-      <path d="M${at(.5, .04)}L${at(.13, .04)}L${at(.18, .9)}L${at(.2, 1, 8)}Q${at(.24, 1, 20)} ${at(.31, 1, 20)}L${at(.42, 1, 12)}L${at(.5, 1)}z" fill="var(--a-box)"/><path d="M${at(.36, .1)}Q${at(.3, .7)} ${at(.21, .92, 4)}M${at(.49, .1)}L${at(.49, .95)}" fill="none" stroke="var(--a-box-line)" stroke-width="2.500"/>
-      <path d="${line(0, 0, 1, 0)}" stroke="var(--a-edge)" stroke-width="9"/><path d="${line(1, 0, 1, 1)}${line(0, 0, 0, 1)}" stroke="var(--a-cap)" stroke-width="13" stroke-linecap="round"/>
-      <circle cx="-12" cy="-524" r="21" fill="var(--a-cap)"/><path d="M-14-532q14-10 28 0v92h-28z" fill="var(--a-pole)"/><path d="M4-534q6 0 10 3v91H4z" fill="var(--a-pole-shade)"/><path d="M-14-440h28" stroke="var(--a-cap)" stroke-width="3"/>
-      <circle cx="-4" cy="-500" r="3.500" fill="var(--a-rim)"/><circle cx="-4" cy="-464" r="3.500" fill="var(--a-rim)"/><circle cx="-22" cy="-528" r="3.500" fill="var(--a-rim)"/>
-    </g></defs>`;
+    <linearGradient id="art-foot"><stop offset="0" stop-color="#15191d"/><stop offset=".4" stop-color="#6a7076"/><stop offset="1" stop-color="#15191d"/></linearGradient>
+    <g id="art-light"><path d="M-208-594L-109-557L50 0H-350z" fill="url(#art-beam)"/><ellipse cx="-150" cy="2" rx="202" ry="22" fill="var(--a-glow)" opacity=".4"/></g>
+    <g id="art-lamp"><image href="lamp-xy.webp" x="-240.300" y="-649.700" width="417.700" height="649.700"/><path d="M-24 0h48l-7-14h-34z" fill="url(#art-foot)"/>
+      <path d="M-171-620L-75-585L-109-557L-208-594z" fill="var(--a-glow)" opacity=".4"/></g></defs>`;
   const lamp = (x, y, s, flip) => { const place = `transform="translate(${x} ${y}) scale(${flip ? -s : s} ${s})"`; return [`<use href="#art-light" ${place}/>`, `<use href="#art-lamp" ${place}/>`]; };
   const lamps = list => { const l = list.map(a => lamp(...a)); return l.map(x => x[0]).join('') + l.map(x => x[1]).join(''); };
   const tree = (x, y, s, c = 'a-tree') => `<g transform="translate(${x} ${y}) scale(${s})"><path d="M0 0V-46" stroke="var(--a-trunk)" stroke-width="8"/><path d="M0-138c26 0 42 20 40 42 14 8 16 36-4 46-20 10-52 10-72 0-20-10-18-38-4-46-2-22 14-42 40-42z" fill="var(--${c})"/></g>`;
