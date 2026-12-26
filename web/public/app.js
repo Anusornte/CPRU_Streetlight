@@ -95,7 +95,6 @@
   const zones = () => [...new Set(devices.map(d => d.zone))].sort((a, b) => !a - !b || a.localeCompare(b, 'en', { numeric: true }));
   const byName = (a, b) => a.name.localeCompare(b.name, 'en', { numeric: true });
   // MQTT lamps send 0-31, the vendor 1-4.
-  const bars = d => Math.max(1, Math.min(4, d.source === 'mqtt' ? Math.ceil(d.signal_strength / 8) : d.signal_strength));
 
   // ---------- Dialogs ----------
   const dlg = $('#dialog');
@@ -513,10 +512,10 @@
           .sort((a, b) => (a.state === 'wait') - (b.state === 'wait') || byName(a, b));   // lamps with data first
         const pagesN = Math.max(1, Math.ceil(rows.length / PAGE)); state.page = Math.min(state.page, pagesN);
         const from = (state.page - 1) * PAGE;
-        $('#list').innerHTML = !rows.length ? `<div class="empty"><p>${t('none')}</p><button class="btn" id="clear">${t('clear')}</button></div>` : `<table class="devices"><thead><tr><th>${t('device')}</th><th>${t('serial')}</th><th>${t('status')}</th><th>${t('battery')}</th><th>${t('signal')}</th><th>${t('updated')}</th><th class="act">${t('actions')}</th></tr></thead><tbody>
+        $('#list').innerHTML = !rows.length ? `<div class="empty"><p>${t('none')}</p><button class="btn" id="clear">${t('clear')}</button></div>` : `<table class="devices"><thead><tr><th>${t('device')}</th><th>${t('serial')}</th><th>${t('status')}</th><th>${t('battery')}</th><th>${t('updated')}</th><th class="act">${t('actions')}</th></tr></thead><tbody>
           ${rows.slice(from, from + PAGE).map(d => `<tr><td class="c-name"><div class="lamp"><span class="lamp-tile l-${lampLook(d)}"><img src="${bulbUrl[lampLook(d)]}" alt="" width="26" height="26"></span><div><b>${esc(d.name)}</b><small>${esc(areaName(d.zone))}${d.state === 'on' ? `<span class="glow"><i> · </i>${t('light')}: ${t(BULB[lampLook(d)].name)}</span>` : ''}</small></div></div></td><td class="c-serial mono" title="${esc(d.serial || '')}">${esc(sn(d))}</td><td class="c-status">${badge(d)}</td>
             <td class="c-bat">${d.battery_percent !== null ? `<span class="meter ${d.battery_percent < 30 ? 'low' : ''}"><i style="width:${d.battery_percent}%"></i></span>${d.battery_percent}%` : `<span class="volt">${icon('battery')}${unit(d.battery_voltage, 2, 'V')}</span>`}</td>
-            <td class="c-sig">${d.state === 'on' && d.signal_strength !== null ? `<span class="bars" aria-hidden="true">${[1, 2, 3, 4].map(i => `<i class="${i <= bars(d) ? 'f' : ''}"></i>`).join('')}</span>${d.signal_strength}` : '–'}</td><td class="c-upd">${ago(d.updated)}</td>
+            <td class="c-upd">${ago(d.updated)}</td>
             <td class="act">${rowActions(d)}</td></tr>`).join('')}</tbody></table>
           <div class="pager"><span>${t('range', { a: from + 1, b: Math.min(from + PAGE, rows.length), n: rows.length })}</span><button class="btn" id="prev" ${state.page === 1 ? 'disabled' : ''}>${t('prev')}</button><span>${state.page} / ${pagesN}</span><button class="btn" id="next" ${state.page === pagesN ? 'disabled' : ''}>${t('next')}</button></div>`;
         $$('[data-act]', main).forEach(b => (b.onclick = () => ROW_ACTIONS[b.dataset.act].run(devices.find(d => d.id === +b.dataset.id))));

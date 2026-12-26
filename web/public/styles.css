@@ -115,15 +115,11 @@ table { border-collapse: collapse; width: 100%; }
 .devices tbody tr:hover { background: var(--hover); }
 .c-name b, .c-name small { display: block; }
 .c-name small, .c-upd { color: var(--muted); }
-.c-bat, .c-sig, .c-upd { white-space: nowrap; }
+.c-bat, .c-upd { white-space: nowrap; }
 .devices .act { text-align: right; white-space: nowrap; }
 .meter { display: inline-block; width: 54px; height: 8px; border-radius: 4px; background: var(--line); margin-right: 8px; overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--series-1); }
 .meter.low i { background: var(--bad); }
-.bars { display: inline-flex; align-items: end; gap: 2px; height: 16px; margin-right: 8px; vertical-align: -2px; }
-.bars i { width: 4px; background: var(--line); border-radius: 1px; height: 25%; }
-.bars i:nth-child(2) { height: 50%; } .bars i:nth-child(3) { height: 75%; } .bars i:nth-child(4) { height: 100%; }
-.bars .f { background: var(--ink); }
 .pager { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-top: 1px solid var(--line); color: var(--muted); }
 .pager span:first-child { margin-right: auto; }
 .empty { text-align: center; padding: 48px 20px; color: var(--muted); display: grid; gap: 14px; justify-items: center; }
@@ -272,7 +268,6 @@ svg[role=img] .direct { fill: var(--ink); font-weight: 600; font-size: 13px; }
   .devices tr { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
   .devices td, .devices tr > :first-child { padding: 0; border: 0; }
   .c-upd, .c-status { text-align: right; justify-self: end; }
-  .c-sig { display: none; }
   .devices .act { grid-column: 1 / -1; display: flex; justify-content: space-between; }
   .devices .icon-btn { width: 44px; height: 44px; }
   .filters { padding: 14px 16px; }
