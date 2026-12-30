@@ -635,6 +635,7 @@
   }
 
   // Lamp settings, not for viewers: admins and operators can read them from the lamp and change the lighting schedule.
+  const loadHelp = f => t('loadHelp', { a: num(f.min, 2), b: num(f.max, 2) });
   async function settingsDialog(d) {
     const box = () => $('#set-body');
     openDialog(`${t('lampSettings')}: ${d.name}`, `<div id="set-body"><p class="empty">${t('loading')}</p></div>`,
@@ -647,12 +648,12 @@
       const fields = Object.fromEntries(s.fields.map(f => [f.key, f]));
       const val = f => (f.value === null ? '–' : f.choices ? t('ch_' + f.choices[f.value]) : `${num(f.value, f.step === 0.01 || f.scale === 100 ? 2 : f.scale === 10 ? 1 : 0)} ${f.unit}`);
       const input = f => (f.choices ? `<select name="${f.key}" aria-label="${t('set_' + f.key)}">${f.choices.map((c, i) => `<option value="${i}" ${i === f.value ? 'selected' : ''}>${t('ch_' + c)}</option>`).join('')}</select>`
-        : `<span class="num-in"><input type="number" name="${f.key}" value="${f.value}" min="${f.min}" max="${f.max}" step="${f.step}" required><span>${f.unit}</span></span>`);
+        : `<span class="num-in"><input type="number" name="${f.key}" value="${f.value}" min="${Math.min(f.min, f.value)}" max="${Math.max(f.max, f.value)}" step="${f.key === 'load_A' ? 'any' : f.step}" required><span>${f.unit}</span></span>`);
       const cell = f => (editable && f.edit ? input(f) : val(f));
       const rowOf = f => `<tr><th>${t('set_' + f.key)}</th><td>${cell(f)}</td></tr>`;
       const periods = [1, 2, 3, 4, 5].map(n => `<tr><th>${t('periodN', { n })}</th>${['hours', 'motion', 'nobody'].map(k => `<td>${cell(fields[`p${n}_${k}`])}</td>`).join('')}</tr>`).join('');
       box().innerHTML = `${!s.read_at ? `<p class="notice">${t(canControl() ? 'setNever' : 'setNeverView')}</p>` : `<p class="muted">${t('setReadAt', { a: date(s.read_at, { dateStyle: 'medium', timeStyle: 'short' }) })}${canControl() && !fresh ? ' ' + t('setOld') : ''}</p>`}
-        ${s.read_at ? `<form id="sf" novalidate><div class="set-grid"><section><h3>${t('setLight')}</h3><table class="set">${rowOf(fields.output_mode)}${rowOf(fields.motion_hold_s)}</table>
+        ${s.read_at ? `<form id="sf" novalidate><div class="set-grid"><section><h3>${t('setLight')}</h3><table class="set">${rowOf(fields.output_mode)}${rowOf(fields.motion_hold_s)}${rowOf(fields.load_A)}</table>${editable ? `<p class="muted">${loadHelp(fields.load_A)}</p>` : ''}
           <table class="set periods"><thead><tr><th></th><th>${t('setHours')}</th><th>${t('setMotion')}</th><th>${t('setNobody')}</th></tr></thead><tbody>${periods}
           <tr><th>${t('periodN', { n: 6 })} ${cell(fields.morning)}</th>${['hours', 'motion', 'nobody'].map(k => `<td>${cell(fields['morning_' + k])}</td>`).join('')}</tr></tbody></table>
           ${editable ? `<p class="notice">${t('setWarn')}</p>` : ''}</section>
@@ -738,7 +739,7 @@
         <div class="sets"><label class="field"><span>${t('setsH')}</span><select id="sets"></select></label><button type="button" class="btn" id="set-load">${t('setsLoad')}</button><button type="button" class="btn" id="set-del">${t('setsDel')}</button>
           <label class="field"><span>${t('setsName')}</span><input id="set-name" maxlength="60" autocomplete="off"></label><button type="button" class="btn" id="set-save">${t('setsSave')}</button><p id="set-msg" role="status"></p></div>
         <p class="muted">${t('bulkEmpty')}</p>
-        <table class="set"><tr><th>${label('output_mode')}</th><td>${input(fields.output_mode)}</td></tr><tr><th>${label('motion_hold_s')}</th><td>${input(fields.motion_hold_s)}</td></tr><tr><th>${label('morning')}</th><td>${input(fields.morning)}</td></tr></table>
+        <table class="set"><tr><th>${label('output_mode')}</th><td>${input(fields.output_mode)}</td></tr><tr><th>${label('motion_hold_s')}</th><td>${input(fields.motion_hold_s)}</td></tr><tr><th>${label('morning')}</th><td>${input(fields.morning)}</td></tr><tr><th>${label('load_A')}</th><td>${input(fields.load_A)}</td></tr></table><p class="muted">${loadHelp(fields.load_A)}</p>
         <div class="table-scroll"><table class="set periods"><thead><tr><th></th><th>${t('setHours')}</th><th>${t('setMotion')}</th><th>${t('setNobody')}</th></tr></thead><tbody>${[1, 2, 3, 4, 5].map(n => row3(t('periodN', { n }), `p${n}_`)).join('')}${row3(t('periodN', { n: 6 }), 'morning_')}</tbody></table></div></section></div>
       <div id="bulk-check" hidden></div><p class="error" id="form-err" role="alert"></p></form>`,
       `<button class="btn" id="bulk-back" hidden>${t('bulkBack')}</button><button class="btn primary" id="ok">${t('bulkReview')}</button>`);

@@ -99,15 +99,17 @@ const EDIT_COLS = COLS.filter(c => c !== 'serial');
 const EDIT_SET = EDIT_COLS.map((c, i) => (c === 'imei' ? `imei = COALESCE(imei, $${i + 2})` : `${c} = $${i + 2}`)).join(', ');
 
 // ─── Lamp settings, G7 registers 200-231 (G7_20230414_EN.md) ─────────────────
-// Only the lighting schedule can be changed from the website. Battery and LED current settings
-// are shown but kept: a wrong value there can damage the battery or the LED.
+// The lighting schedule and the load (LED) current can be changed from the website. Battery settings are shown but kept:
+// a wrong value there can damage the battery. The controller takes a load up to 4 A; the owner set the limit
+// to 3.2 A (2026-12-30). Every lamp read until then had 1.76 A. Too much current can burn the LED.
+const LOAD_MAX_A = 3.2;
 const SETTINGS = [
   { reg: 200, key: 'battery_type', unit: '', scale: 1, choices: ['lead-acid', 'lithium'] },
   { reg: 201, key: 'boost_V', unit: 'V', scale: 100 }, { reg: 202, key: 'float_V', unit: 'V', scale: 100 },
   { reg: 203, key: 'low_cutoff_V', unit: 'V', scale: 100 }, { reg: 204, key: 'recovery_V', unit: 'V', scale: 100 },
   { reg: 205, key: 'temp_comp', unit: 'mV/°C', scale: 100 }, { reg: 206, key: 'eco_mode', unit: '', scale: 1, choices: ['off', 'on'] },
   { reg: 207, key: 'saving_V', unit: 'V', scale: 100 }, { reg: 208, key: 'super_saving_V', unit: 'V', scale: 100 },
-  { reg: 209, key: 'dusk_V', unit: 'V', scale: 10 }, { reg: 210, key: 'led_mA', unit: 'mA', scale: 1 },
+  { reg: 209, key: 'dusk_V', unit: 'V', scale: 10 }, { reg: 210, key: 'load_A', unit: 'A', scale: 1000, min: 0.15, max: LOAD_MAX_A, step: 0.01, edit: true },
   { reg: 211, key: 'output_mode', unit: '', scale: 1, choices: ['normal', 'motion'], edit: true },
   ...[1, 2, 3, 4, 5].flatMap(n => [
     { reg: 209 + n * 3, key: `p${n}_hours`, unit: 'h', scale: 100, min: 0, max: 9, step: 0.01, edit: true },
@@ -120,7 +122,7 @@ const SETTINGS = [
   { reg: 230, key: 'morning_motion', unit: '%', scale: 1, min: 0, max: 100, step: 1, edit: true },
   { reg: 231, key: 'morning_nobody', unit: '%', scale: 1, min: 0, max: 100, step: 1, edit: true },
 ];
-const fromRegister = (f, raw) => (f.choices ? raw : Math.round(raw / f.scale * 100) / 100);
+const fromRegister = (f, raw) => (f.choices ? raw : Math.round(raw / f.scale * 1000) / 1000);
 // The 32 registers to write: the last ones read from the lamp, with the changed lighting values.
 async function newSettings(deviceId, values) {
   const row = (await db.query("SELECT registers FROM device_settings WHERE device_id = $1 AND read_at > now() - interval '1 day'", [deviceId])).rows[0];
@@ -135,16 +137,17 @@ function changeSettings(registers, values) {
   for (const [key, v] of Object.entries(values)) {
     const f = SETTINGS.find(x => x.key === key && x.edit);
     if (!f || typeof v !== 'number' || !Number.isFinite(v)) throw new BadRequest(key);
+    if (regs[f.reg - 200] === Math.round(v * f.scale)) continue;             // the lamp has this value already
     if (f.choices ? !Number.isInteger(v) || v < 0 || v >= f.choices.length : v < f.min || v > f.max) throw new BadRequest(key);
     const raw = Math.round(v * f.scale);
-    if (regs[f.reg - 200] !== raw) { regs[f.reg - 200] = raw; changes[key] = v; }
+    regs[f.reg - 200] = raw; changes[key] = v;
   }
   return { registers: regs, changes };
 }
 
 // ─── The same lighting values to many lamps (Settings page) ──────────────────
 // Each lamp: read its settings, write them back with the changed values, read again and compare. So every lamp keeps its own
-// battery and LED values. Lamps go one by one until the first change is proven, then BATCH_LANES at a time.
+// battery values. Lamps go one by one until the first change is proven, then BATCH_LANES at a time.
 // A refused or wrong write stops the batch. It lives in memory: a restart of the website ends it (the commands stay in the table).
 const BATCH_LANES = 5;
 let batch = null;   // { user, at, values, finished, stop, halted, proven, lamps: [{ id, name, state }] }
@@ -522,7 +525,7 @@ const api = {
   'POST /api/settings/sets': async (q, b, ctx) => {
     const name = typeof b.name === 'string' ? b.name.trim() : '';
     if (!name || name.length > 60) throw new BadRequest('name');
-    changeSettings(SETTINGS.map(() => 0), b.values);                    // only checks the values
+    changeSettings(SETTINGS.map(() => null), b.values);                  // only checks the values
     if (!Object.keys(b.values).length) throw new BadRequest('noChange');
     const { rows } = await db.query(`INSERT INTO parameter_sets (name, settings, updated_by) VALUES ($1, $2, $3)
       ON CONFLICT (lower(name)) DO ${b.replace === true ? 'UPDATE SET name = EXCLUDED.name, settings = EXCLUDED.settings, updated_by = EXCLUDED.updated_by, updated_at = now()' : 'NOTHING'} RETURNING id`, [name, b.values, ctx.user.id]);
@@ -542,7 +545,7 @@ const api = {
     if (batch && !batch.finished) return { status: 409, error: 'used', message: 'batchBusy' };
     const ids = Array.isArray(b.devices) ? [...new Set(b.devices)] : [];
     if (!ids.length || ids.length > 1000 || !ids.every(n => Number.isInteger(n) && n > 0 && n < 1e9)) throw new BadRequest('devices');
-    changeSettings(SETTINGS.map(() => 0), b.values);                    // only checks the values
+    changeSettings(SETTINGS.map(() => null), b.values);                  // only checks the values
     if (!Object.keys(b.values).length) throw new BadRequest('noChange');
     const { rows } = await db.query('SELECT id, name, is_online FROM device_status WHERE id = ANY($1) AND imei IS NOT NULL ORDER BY is_online DESC NULLS LAST, name', [ids]);
     if (!rows.length) throw new BadRequest('devices');
