@@ -25,7 +25,7 @@ const log = (...a) => console.log(new Date().toLocaleString('sv-SE', { timeZone:
 
 // ─── Reading ─────────────────────────────────────────────────────────────────
 const VALUES = ['battery', 'led', 'solar'].flatMap(p => [`avg(${p}_voltage) AS "${p}V"`, `avg(${p}_current_ma) AS "${p}Ma"`, `avg(${p}_power) AS "${p}W"`])
-  .concat('max(charge_capacity) AS charge', 'max(discharge_capacity) AS discharge').join(', ');
+  .concat('max(charge_capacity) AS charge', 'max(discharge_capacity) AS discharge', 'avg(inner_temperature)::float8 AS "tIn"', 'avg(outer_temperature)::float8 AS "tOut"').join(', ');
 const TODAY = `(now() AT TIME ZONE 'Asia/Bangkok')::date`;
 
 // Every hour or day is returned, also the ones without readings, so gaps stay visible.
