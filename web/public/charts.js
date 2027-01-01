@@ -25,13 +25,13 @@
   }
   const hideTip = () => { tip().style.display = 'none'; };
 
-  // opts: {type:'line'|'bar', labels, longLabels, series:[{name,color,values}], format, height, zero, title, tableLabel, direct}
+  // opts: {type:'line'|'bar', labels, longLabels, series:[{name,color,values}], format, height, zero, max, title, tableLabel, direct}
   function draw(host, o) {
     const W = host.clientWidth, H = o.height || 170;
     if (!W) return;
     if (o.series.every(s => s.values.every(v => v === null))) { host.innerHTML = `<p class="empty">${esc(o.empty)}</p>`; return; }
     const all = o.series.flatMap(s => s.values).filter(v => v !== null), n = o.labels.length;
-    const ys = ticks(o.type === 'bar' || o.zero ? Math.min(0, ...all) : Math.min(...all), Math.max(...all));
+    const ys = ticks(o.type === 'bar' || o.zero ? Math.min(0, ...all) : Math.min(...all), o.max ?? Math.max(...all));
     const lo = ys[0], hi = ys[ys.length - 1];
     const L = Math.max(...ys.map(v => o.format(v).length)) * 7 + 10, R = 12, T = o.direct ? 22 : 10, B = 24;
     const iw = W - L - R, ih = H - T - B, y = v => T + ih * (1 - (v - lo) / (hi - lo));

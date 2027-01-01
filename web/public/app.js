@@ -268,12 +268,13 @@
       if (!box.isConnected || want !== latest) return;               // closed or changed while loading
       const h = data[want], hour = h.length < 2 || h[1].t - h[0].t < 864e5, long = hour && h.length > 25;
       const defs = [[src + 'V', t('voltage'), 'V', 2], [src + 'Ma', t('current'), 'mA', 0], [src + 'W', t('power'), 'W', 1]];
+      if (src === 'battery') defs.unshift(['level', t('batLevel'), '%', 0]);
       if (src === 'battery') defs.push(['charge', t('totalEnergy'), 'Wh', 0, [['charge', t('chargeToday')], ['discharge', t('dischargeToday')]]], ['tIn', t('temp'), '°C', 1, [['tIn', t('inner')], ['tOut', t('outer')]]]);
       box.innerHTML = defs.map(x => `<section class="mini"><h3>${x[1]} (${x[2]})</h3><div class="plot"></div></section>`).join('');
       clearCharts();
       $$('.plot', dlg).forEach((el, i) => {
         const [key, name, u, dec, lines = [[key, name]]] = defs[i];
-        chart(el, { type: 'line', title: name, unit: u, height: 150, tableLabel: t('table'), empty: t('noReadings'), zero: !/V$|^t/.test(key), format: v => num(v, dec),
+        chart(el, { type: 'line', title: name, unit: u, height: 150, tableLabel: t('table'), empty: t('noReadings'), zero: !/V$|^t/.test(key), max: key === 'level' ? 100 : undefined, format: v => num(v, dec),
           labels: h.map(r => date(r.t, long ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : hour ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short' })),
           longLabels: h.map(r => date(r.t, hour ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { weekday: 'short', day: 'numeric', month: 'short' })),
           series: lines.map(([k, n], j) => ({ name: n, color: css(`--series-${j + 1}`), values: h.map(r => r[k]) })) });

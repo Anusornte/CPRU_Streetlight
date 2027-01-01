@@ -14,7 +14,7 @@ Object.assign(window.STRINGS, {
   sn: ['SN (last 8)', 'SN (8 ตัวท้าย)'],
   controller: ['Controller', 'ตัวควบคุม'], state: ['State', 'สถานะ'], warningsH: ['Warnings', 'คำเตือน'], noWarnings: ['None', 'ไม่มี'],
   tempInner: ['Temperature inside', 'อุณหภูมิภายใน'], tempOuter: ['Temperature outside', 'อุณหภูมิภายนอก'],
-  energyToday: ['Energy today', 'พลังงานวันนี้'], chargeToday: ['Charged today', 'ชาร์จวันนี้'], dischargeToday: ['Used today', 'ใช้วันนี้'], totalEnergy: ['Total energy', 'พลังงานรวม'],
+  energyToday: ['Energy today', 'พลังงานวันนี้'], chargeToday: ['Charged today', 'ชาร์จวันนี้'], dischargeToday: ['Used today', 'ใช้วันนี้'], totalEnergy: ['Total energy', 'พลังงานรวม'], batLevel: ['Battery level, estimated', 'ระดับแบตเตอรี่โดยประมาณ'],
   last24: ['24 hours', '24 ชั่วโมง'], last7: ['7 days', '7 วัน'], last14: ['14 days', '14 วัน'], last30: ['30 days', '30 วัน'],
   pickDates: ['Choose dates', 'เลือกวันที่'], dateFrom: ['From', 'ตั้งแต่'], dateTo: ['To', 'ถึง'],
   dateBad: ['Choose a start date that is not after the end date, up to today and at most 366 days.', 'เลือกวันเริ่มต้นที่ไม่เกินวันสิ้นสุด ไม่เกินวันนี้ และไม่เกิน 366 วัน'],

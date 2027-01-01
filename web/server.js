@@ -24,8 +24,16 @@ db.on('error', e => console.error('database:', e.message));        // an idle co
 const log = (...a) => console.log(new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Bangkok' }), ...a);
 
 // ─── Reading ─────────────────────────────────────────────────────────────────
+// The lamps send no battery percentage, so it is estimated from the voltage for a 12 V lithium iron phosphate battery.
+// The voltage is first corrected for the current: 0.06 ohm, measured on 175 lamps when the light dims. Between 12.8 and 13.4 V it is only a rough guide.
+const LEVELS = [[10.8, 0], [12, 10], [12.8, 20], [12.9, 30], [13, 45], [13.1, 60], [13.2, 70], [13.3, 80], [13.4, 90], [13.6, 100]];   // volts at rest, %
+const REST_V = '(battery_voltage - 0.06 * coalesce(battery_current_ma, 0) / 1000)';
+const LEVEL = `coalesce(battery_percent, CASE WHEN ${REST_V} <= ${LEVELS[0][0]} THEN 0 ${LEVELS.slice(1).map(([v, p], i) => {
+  const [v0, p0] = LEVELS[i];
+  return `WHEN ${REST_V} <= ${v} THEN ${p0} + ${p - p0} * (${REST_V} - ${v0}) / ${+(v - v0).toFixed(2)}`;
+}).join(' ')} WHEN ${REST_V} > ${LEVELS.at(-1)[0]} THEN 100 END)`;
 const VALUES = ['battery', 'led', 'solar'].flatMap(p => [`avg(${p}_voltage) AS "${p}V"`, `avg(${p}_current_ma) AS "${p}Ma"`, `avg(${p}_power) AS "${p}W"`])
-  .concat('max(charge_capacity) AS charge', 'max(discharge_capacity) AS discharge', 'avg(inner_temperature)::float8 AS "tIn"', 'avg(outer_temperature)::float8 AS "tOut"').join(', ');
+  .concat(`avg(${LEVEL})::float8 AS level`, 'max(charge_capacity) AS charge', 'max(discharge_capacity) AS discharge', 'avg(inner_temperature)::float8 AS "tIn"', 'avg(outer_temperature)::float8 AS "tOut"').join(', ');
 const TODAY = `(now() AT TIME ZONE 'Asia/Bangkok')::date`;
 
 // Every hour or day is returned, also the ones without readings, so gaps stay visible.
