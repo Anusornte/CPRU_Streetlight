@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the MQTT broker of the solar street lights
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/CPRU_Streetlight/mosquitto/check/broker-check.sh
+TimeoutStartSec=2min

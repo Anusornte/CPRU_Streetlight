@@ -12,7 +12,7 @@ services:
       - ./mosquitto/log:/mosquitto/log
     environment:
       - MQTT_ADMIN_PASSWORD=${MQTT_ADMIN_PASSWORD:?add MQTT_ADMIN_PASSWORD to .env, see .env.example}   # for the healthcheck
-    restart: unless-stopped
+    restart: always   # not unless-stopped: after "docker kill -s HUP" Docker would leave it stopped at the next boot
     networks:
       - solar_net
     healthcheck:
