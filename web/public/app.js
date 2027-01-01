@@ -268,7 +268,7 @@
       if (!box.isConnected || want !== latest) return;               // closed or changed while loading
       const h = data[want], hour = h.length < 2 || h[1].t - h[0].t < 864e5, long = hour && h.length > 25;
       const defs = [[src + 'V', t('voltage'), 'V', 2], [src + 'Ma', t('current'), 'mA', 0], [src + 'W', t('power'), 'W', 1]];
-      if (src === 'battery') defs.push(['charge', t('chargeToday'), 'Wh', 0], ['discharge', t('dischargeToday'), 'Wh', 0], ['tIn', t('temp'), '°C', 1, [['tIn', t('inner')], ['tOut', t('outer')]]]);
+      if (src === 'battery') defs.push(['charge', t('totalEnergy'), 'Wh', 0, [['charge', t('chargeToday')], ['discharge', t('dischargeToday')]]], ['tIn', t('temp'), '°C', 1, [['tIn', t('inner')], ['tOut', t('outer')]]]);
       box.innerHTML = defs.map(x => `<section class="mini"><h3>${x[1]} (${x[2]})</h3><div class="plot"></div></section>`).join('');
       clearCharts();
       $$('.plot', dlg).forEach((el, i) => {
