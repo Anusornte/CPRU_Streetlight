@@ -467,8 +467,6 @@ a.tier > span { grid-row: 2; }
 @media (min-width: 1001px) and (max-width: 1399px), (max-width: 600px) { .glow { display: block; } .glow i { display: none; } }
 .l-lit { background: var(--warn-soft); }
 .l-offline { background: var(--bad-soft); }
-.volt { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.volt .icon { color: var(--muted); width: 18px; height: 18px; }
 .devices .icon-btn.named { background: var(--accent-soft); color: var(--accent); }
 .devices .icon-btn.named:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
 @media (min-width: 1400px) {
@@ -498,6 +496,10 @@ a.tier > span { grid-row: 2; }
   .devices .icon-btn.named { order: -1; flex: 1 0 100%; height: 44px; margin: 0; border: 0; }
 }
 @media (max-width: 600px) { .devices tbody tr { padding: 14px 12px 8px; } .lamp { gap: 10px; } .lamp-tile { width: 44px; height: 44px; } }
+@media (max-width: 760px) {
+  .devices .c-bat { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; line-height: 1.2; }   /* bar above the number, so it stays clear of the buttons */
+}
+@media (max-width: 374px) { .devices .c-bat { grid-row: 4; } }
 
 /* CPRU: the same settings to many lamps (Settings page) */
 .bulk { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px; align-items: start; }

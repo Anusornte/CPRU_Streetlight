@@ -597,7 +597,7 @@ const api = {
   },
 
   // ── lights ──
-  'GET /api/devices': async () => ({ devices: (await db.query('SELECT * FROM device_status ORDER BY name')).rows }),
+  'GET /api/devices': async () => ({ devices: (await db.query(`SELECT *, round((${LEVEL})::numeric)::int AS battery_level FROM device_status ORDER BY name`)).rows }),
   'GET /api/areas': async () => (await db.query('SELECT name FROM areas ORDER BY name')).rows.map(r => r.name),
   'GET /api/history': async q => {
     const h = historyQuery(q);

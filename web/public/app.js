@@ -112,6 +112,12 @@
   // The serial number is the lamp's identity. Pages show its last 8 characters; search and the add form use all 32.
   const sn = d => (d.serial || '').slice(-8);
 
+  // Battery in the list. ≈ marks a level that server.js estimates from the voltage. The measured volts are in the details.
+  const batCell = d => {
+    const p = d.battery_percent ?? d.battery_level, own = d.battery_percent !== null;
+    return p === null ? '–' : `<span class="meter ${p < 30 ? 'low' : ''}"><i style="width:${p}%"></i></span><span${own ? '' : ` title="${t('batLevel')}"`}>${own ? '' : '≈ '}${p}%</span>`;
+  };
+
   // Device details, laid out as in the draft. Light control and lamp settings have their own dialogs (row buttons).
   function details(d) {
     const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
@@ -515,7 +521,7 @@
         const from = (state.page - 1) * PAGE;
         $('#list').innerHTML = !rows.length ? `<div class="empty"><p>${t('none')}</p><button class="btn" id="clear">${t('clear')}</button></div>` : `<table class="devices"><thead><tr><th>${t('device')}</th><th>${t('serial')}</th><th>${t('status')}</th><th>${t('battery')}</th><th>${t('updated')}</th><th class="act">${t('actions')}</th></tr></thead><tbody>
           ${rows.slice(from, from + PAGE).map(d => `<tr><td class="c-name"><div class="lamp"><span class="lamp-tile l-${lampLook(d)}"><img src="${bulbUrl[lampLook(d)]}" alt="" width="26" height="26"></span><div><b>${esc(d.name)}</b><small>${esc(areaName(d.zone))}${d.state === 'on' ? `<span class="glow"><i> · </i>${t('light')}: ${t(BULB[lampLook(d)].name)}</span>` : ''}</small></div></div></td><td class="c-serial mono" title="${esc(d.serial || '')}">${esc(sn(d))}</td><td class="c-status">${badge(d)}</td>
-            <td class="c-bat">${d.battery_percent !== null ? `<span class="meter ${d.battery_percent < 30 ? 'low' : ''}"><i style="width:${d.battery_percent}%"></i></span>${d.battery_percent}%` : `<span class="volt">${icon('battery')}${unit(d.battery_voltage, 2, 'V')}</span>`}</td>
+            <td class="c-bat">${batCell(d)}</td>
             <td class="c-upd">${ago(d.updated)}</td>
             <td class="act">${rowActions(d)}</td></tr>`).join('')}</tbody></table>
           <div class="pager"><span>${t('range', { a: from + 1, b: Math.min(from + PAGE, rows.length), n: rows.length })}</span><button class="btn" id="prev" ${state.page === 1 ? 'disabled' : ''}>${t('prev')}</button><span>${state.page} / ${pagesN}</span><button class="btn" id="next" ${state.page === pagesN ? 'disabled' : ''}>${t('next')}</button></div>`;
